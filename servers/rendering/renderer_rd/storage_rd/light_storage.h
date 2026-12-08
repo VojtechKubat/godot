@@ -466,6 +466,7 @@ private:
 	} directional_shadow;
 
 	void _directional_shadow_far_cache_forget(RID p_light_instance);
+	float _directional_shadow_get_pass_resolution_scale(RID p_light_instance, int p_pass) const;
 
 	/* SHADOW CUBEMAPS */
 
@@ -1210,6 +1211,12 @@ public:
 	}
 	// To be called by the renderer for every directional shadow pass it renders.
 	void directional_shadow_pass_rendered(RID p_light_instance, int p_pass, const Rect2i &p_atlas_rect);
+
+	// Cascades redrawn every frame may use only a part of their atlas rect next to a kept one
+	// (LIGHT_PARAM_SHADOW_FAR_CACHE_NEAR_RESOLUTION_SCALE), so that a large atlas
+	// does not make them more expensive.
+	virtual int get_directional_light_shadow_pass_size(RID p_light_instance, int p_pass) override;
+	Size2i directional_shadow_get_pass_rect_size(RID p_light_instance, int p_pass, const Size2i &p_full_size) const;
 
 	_FORCE_INLINE_ RID directional_shadow_get_texture() {
 		return directional_shadow.depth;

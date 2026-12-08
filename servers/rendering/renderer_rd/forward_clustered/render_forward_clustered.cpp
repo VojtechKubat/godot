@@ -2671,6 +2671,9 @@ void RenderForwardClustered::_render_shadow_pass(RID p_light, RID p_shadow_atlas
 			}
 		}
 
+		// Far shadow cache: the cascades redrawn every frame may use a reduced resolution.
+		atlas_rect.size = light_storage->directional_shadow_get_pass_rect_size(p_light, p_pass, atlas_rect.size);
+
 		float directional_shadow_size = light_storage->directional_shadow_get_size();
 		Rect2 atlas_rect_norm = atlas_rect;
 		atlas_rect_norm.position /= directional_shadow_size;

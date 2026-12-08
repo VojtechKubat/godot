@@ -3,7 +3,8 @@ extends Node3D
 ##
 ## Spuštění (okno, ne --headless):
 ##   godot --path cybersim/far_shadow_cache_test -- --test=all --out=<abs. složka> [--ref=<složka>]
-## Testy: disabled, static, rotation, translation, light, timer, request, integrity, mask, bench, all.
+## Testy: disabled, static, rotation, translation, light, timer, request, integrity, mask, auto,
+## near_scale, bench (měření, není součástí all), all.
 ## `--ref=` je složka se snímky `disabled_*.png` z neupraveného enginu (test `disabled` je porovná).
 ## Nové vlastnosti se nastavují dynamicky (`set`/`call`), takže skript běží i na neupraveném enginu.
 
@@ -46,6 +47,7 @@ func _ready() -> void:
 		"disabled": _test_disabled, "static": _test_static, "rotation": _test_rotation,
 		"translation": _test_translation, "light": _test_light, "timer": _test_timer,
 		"request": _test_request, "integrity": _test_integrity, "mask": _test_mask,
+		"auto": _test_auto, "near_scale": _test_near_scale,
 	}
 	if test == "bench":
 		await _bench()
@@ -447,31 +449,147 @@ func _test_mask() -> void:
 	_check(not d.same and d.px > 200, "vrstva v masce: stín vznikne (%s)" % _dtext(d))
 
 
+## Režim Auto: změna vrhače v pokrytém objemu mezipaměť zneplatní.
+func _test_auto() -> void:
+	mover.visible = true
+	_cfg({"mode": 2, "update_interval": 1000.0})
+	await _settle(6)
+	var c0 := _count()
+	await _settle(10)
+	_check(_count() == c0, "Auto beze změn: bez obnovy (%d)" % (_count() - c0))
+	mover.position.x += 50.0
+	await _settle(5)
+	_check(_count() == c0 + 1, "Auto, posun vrhače: jedna obnova (%d)" % (_count() - c0))
+	c0 = _count()
+	mover.visible = false
+	await _settle(5)
+	_check(_count() == c0 + 1, "Auto, skrytí vrhače: jedna obnova (%d)" % (_count() - c0))
+	c0 = _count()
+	mover.visible = true
+	await _settle(5)
+	_check(_count() == c0 + 1, "Auto, zobrazení vrhače: jedna obnova (%d)" % (_count() - c0))
+	c0 = _count()
+	mover.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	await _settle(5)
+	_check(_count() == c0 + 1, "Auto, vypnutí vrhání stínu: jedna obnova (%d)" % (_count() - c0))
+	c0 = _count()
+	mover.position.x -= 50.0
+	await _settle(5)
+	_check(_count() == c0, "Auto, posun objektu bez stínu: bez obnovy (%d)" % (_count() - c0))
+	mover.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
+	await _settle(5)
+	# Vrstva mimo masku vrhačů mezipaměti se nepočítá (změna masky sama obnoví hned).
+	_cfg({"caster_mask": 1})
+	await _settle(5)
+	c0 = _count()
+	mover.position.x += 50.0
+	await _settle(5)
+	_check(_count() == c0, "Auto, posun vrhače mimo masku: bez obnovy (%d)" % (_count() - c0))
+	_cfg({"caster_mask": 0xFFFFFFFF})
+	await _settle(5)
+	# Odchod z pokrytého objemu obnoví, pohyb mimo něj už ne.
+	c0 = _count()
+	mover.position = Vector3(6000.0, 80.0, 0.0)
+	await _settle(5)
+	_check(_count() == c0 + 1, "Auto, odchod vrhače z pokrytého objemu: jedna obnova (%d)" % (_count() - c0))
+	c0 = _count()
+	mover.position = Vector3(6500.0, 80.0, 0.0)
+	await _settle(5)
+	_check(_count() == c0, "Auto, pohyb mimo pokrytý objem: bez obnovy (%d)" % (_count() - c0))
+	# Nejkratší odstup: série změn dá jednu obnovu až po něm.
+	mover.position = Vector3(0.0, 80.0, -630.0)
+	await _settle(5)
+	_cfg({"min_update_interval": 1.0})
+	c0 = _count()
+	for i in 20:
+		mover.position.x = float(i) * 5.0
+		await get_tree().process_frame
+	_check(_count() == c0, "Auto, série změn s odstupem 1 s: zatím bez obnovy (%d)" % (_count() - c0))
+	await get_tree().create_timer(1.2).timeout
+	await _settle(3)
+	_check(_count() == c0 + 1, "Auto, po uplynutí odstupu: jedna obnova (%d)" % (_count() - c0))
+	# Režim Manual změny vrhačů nesleduje.
+	_cfg({"mode": 1, "min_update_interval": 0.0})
+	await _settle(5)
+	c0 = _count()
+	mover.position.x += 50.0
+	await _settle(5)
+	_check(_count() == c0, "Manual, posun vrhače: bez obnovy (%d)" % (_count() - c0))
+	mover.position = Vector3(0.0, 80.0, -630.0)
+
+
+## Nižší rozlišení blízkých kaskád: s atlasem 8192 a měřítkem 0,5 vypadají jako s atlasem 4096.
+func _test_near_scale() -> void:
+	# Pohled strmě dolů: v záběru jsou jen blízké kaskády (hloubka do 300 m).
+	_cam_at(Vector3(0.0, 150.0, 0.0), -80.0, 0.0)
+	_cfg({"mode": 1, "update_interval": 1000.0})
+	await _settle(6)
+	var base := await _shot("near_scale_4096_full")
+	RenderingServer.directional_shadow_atlas_set_size(8192, true)
+	_cfg({"near_resolution_scale": 0.5})
+	await _settle(6)
+	var half := await _shot("near_scale_8192_half")
+	var d := _diff(base, half)
+	_check(d.share < 0.002, "atlas 8192 × 0,5 = atlas 4096 v blízkých kaskádách (%s)" % _dtext(d))
+	_cfg({"near_resolution_scale": 1.0})
+	await _settle(6)
+	var full := await _shot("near_scale_8192_full")
+	d = _diff(base, full)
+	_check(not d.same, "atlas 8192 × 1,0 se od atlasu 4096 liší (%s)" % _dtext(d))
+	# Vzdálená kaskáda měřítko nepoužívá: po jeho změně se neobnovuje.
+	# (Žádost o obnovu vystředí mezipaměť na novou polohu kamery – posun o 30 m je v rezervě.)
+	_cam(0)
+	sun.call("request_far_cache_update")
+	await _settle(6)
+	var c0 := _count()
+	_cfg({"near_resolution_scale": 0.25})
+	await _settle(6)
+	_check(_count() == c0, "změna měřítka blízkých kaskád vzdálenou neobnoví (%d)" % (_count() - c0))
+	await _shot("near_scale_8192_quarter_pose0")
+	var cached := await _shot("")
+	_cfg({"update_interval": 0.0})
+	await _settle(3)
+	var fresh := await _shot("")
+	d = _diff(cached, fresh)
+	_check(d.same, "měřítko 0,25: mezipaměť = čerstvá obnova (%s)" % _dtext(d))
+	RenderingServer.directional_shadow_atlas_set_size(4096, true)
+
+
 # ---------------------------------------------------------------- měření
 
 ## Doba vykreslení viewportu (CPU + GPU, ms) pro několik nastavení; strop 240 FPS platí.
+## Kamera se otáčí a pomalu letí, takže se střídají snímky s obnovou a bez ní.
 func _bench() -> void:
 	var vp := get_viewport().get_viewport_rid()
 	RenderingServer.viewport_set_measure_render_time(vp, true)
-	var cases := [["vypnuto", {"mode": 0}]]
+	var cases := [["vypnuto, atlas 4096", 4096, {"mode": 0}]]
 	if has_cache:
-		cases.append(["obnova každý snímek", {"mode": 1, "update_interval": 0.0}])
-		cases.append(["mezipaměť 4 s", {"mode": 1, "update_interval": 4.0}])
+		cases.append(["obnova každý snímek", 4096, {"mode": 1, "update_interval": 0.0}])
+		cases.append(["mezipaměť 1 s", 4096, {"mode": 1, "update_interval": 1.0}])
+		cases.append(["mezipaměť 4 s", 4096, {"mode": 1, "update_interval": 4.0}])
+	cases.append(["vypnuto, atlas 8192", 8192, {"mode": 0}])
+	if has_cache:
+		cases.append(["mezipaměť 4 s, 8192 × 0,5", 8192, {"mode": 1, "update_interval": 4.0, "near_resolution_scale": 0.5}])
 	for c in cases:
 		_reset()
-		_cfg(c[1])
+		RenderingServer.directional_shadow_atlas_set_size(c[1], true)
+		_cfg(c[2])
 		await _settle(60)
-		var cpu := 0.0
+		var cpu := PackedFloat32Array()
 		var gpu := 0.0
-		var cpu_max := 0.0
-		var n := 600
+		var shadow_draws := 0.0
+		var n := 1500
 		var c0 := _count()
 		for i in n:
 			cam.rotation_degrees = Vector3(-15.0, float(i) * 0.6, 0.0)
-			await get_tree().process_frame
-			var t := RenderingServer.viewport_get_measured_render_time_cpu(vp) + RenderingServer.get_frame_setup_time_cpu()
-			cpu += t
-			cpu_max = maxf(cpu_max, t)
+			cam.position = POSES[0][0] + Vector3(float(i) * 0.05, 0.0, 0.0)
+			await RenderingServer.frame_post_draw
+			cpu.append(RenderingServer.viewport_get_measured_render_time_cpu(vp) + RenderingServer.get_frame_setup_time_cpu())
 			gpu += RenderingServer.viewport_get_measured_render_time_gpu(vp)
-		var draws := RenderingServer.get_rendering_info(RenderingServer.RENDERING_INFO_TOTAL_DRAW_CALLS_IN_FRAME)
-		print("FSC bench %-22s CPU %.3f ms (max %.3f) · GPU %.3f ms · volání kreslení %d · obnov %d" % [c[0], cpu / n, cpu_max, gpu / n, draws, _count() - c0])
+			shadow_draws += float(RenderingServer.viewport_get_render_info(vp, RenderingServer.VIEWPORT_RENDER_INFO_TYPE_SHADOW, RenderingServer.VIEWPORT_RENDER_INFO_DRAW_CALLS_IN_FRAME))
+		var sum := 0.0
+		for t in cpu:
+			sum += t
+		cpu.sort()
+		print("FSC bench %-28s CPU %.3f ms (p99 %.3f, max %.3f) · GPU %.3f ms · stínových volání %.1f · obnov %d" % [c[0], sum / n, cpu[int(n * 0.99)], cpu[n - 1], gpu / n, shadow_draws / n, _count() - c0])
+	RenderingServer.directional_shadow_atlas_set_size(4096, true)

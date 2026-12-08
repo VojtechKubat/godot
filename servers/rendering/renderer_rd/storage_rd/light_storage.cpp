@@ -2878,6 +2878,34 @@ bool LightStorage::light_instance_is_directional_shadow_far_cache_intact(RID p_l
 	return false;
 }
 
+float LightStorage::_directional_shadow_get_pass_resolution_scale(RID p_light_instance, int p_pass) const {
+	const LightInstance *light_instance = light_instance_owner.get_or_null(p_light_instance);
+	ERR_FAIL_NULL_V(light_instance, 1.0);
+
+	if (light_instance->directional_shadow_far_cache_pass < 0 || light_instance->directional_shadow_far_cache_pass == p_pass) {
+		return 1.0;
+	}
+
+	const Light *light = light_owner.get_or_null(light_instance->light);
+	ERR_FAIL_NULL_V(light, 1.0);
+
+	return CLAMP(light->param[RSE::LIGHT_PARAM_SHADOW_FAR_CACHE_NEAR_RESOLUTION_SCALE], 0.125f, 1.0f);
+}
+
+// Even sizes keep the stabilizing two texel grid of the cascade fitting whole.
+static int _scale_directional_shadow_size(int p_size, float p_scale) {
+	return p_scale < 1.0 ? MAX(16, int(p_size * p_scale) & ~1) : p_size;
+}
+
+int LightStorage::get_directional_light_shadow_pass_size(RID p_light_instance, int p_pass) {
+	return _scale_directional_shadow_size(get_directional_light_shadow_size(p_light_instance), _directional_shadow_get_pass_resolution_scale(p_light_instance, p_pass));
+}
+
+Size2i LightStorage::directional_shadow_get_pass_rect_size(RID p_light_instance, int p_pass, const Size2i &p_full_size) const {
+	const float scale = _directional_shadow_get_pass_resolution_scale(p_light_instance, p_pass);
+	return Size2i(_scale_directional_shadow_size(p_full_size.width, scale), _scale_directional_shadow_size(p_full_size.height, scale));
+}
+
 void LightStorage::directional_shadow_pass_rendered(RID p_light_instance, int p_pass, const Rect2i &p_atlas_rect) {
 	// Anything kept under the written rect is overwritten, and so is an older version of this cascade.
 	LocalVector<DirectionalShadow::FarCacheRect> &rects = directional_shadow.far_cache_rects;
