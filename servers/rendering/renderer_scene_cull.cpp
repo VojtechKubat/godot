@@ -35,6 +35,7 @@
 #include "core/math/geometry_3d.h"
 #include "core/object/callable_mp.h"
 #include "core/object/worker_thread_pool.h"
+#include "core/os/os.h"
 #include "servers/rendering/rendering_light_culler.h"
 #include "servers/rendering/rendering_server.h"
 #include "servers/rendering/rendering_server_default.h"
@@ -2175,7 +2176,149 @@ void RendererSceneCull::_update_instance_lightmap_captures(Instance *p_instance)
 	geom->geometry_instance->set_lightmap_capture(p_instance->lightmap_sh.ptr());
 }
 
-void RendererSceneCull::_light_instance_setup_directional_shadow(int p_shadow_index, Instance *p_instance, const Transform3D p_cam_transform, const Projection &p_cam_projection, bool p_cam_orthogonal, bool p_cam_vaspect) {
+void RendererSceneCull::_light_instance_setup_directional_shadow_far_cache(int p_shadow_index, int p_shadow_count, int p_cascade, Instance *p_instance, const Transform3D &p_light_transform, const Vector3 &p_cam_origin, const Vector3 *p_endpoints, real_t p_split, real_t p_max_distance, real_t p_texture_size, real_t p_pancake_size) {
+	// Rounding slack for comparing radii, far below one texel of the kept cascade.
+	const real_t tolerance = 1.0001;
+	// The radius of the last update is reused while it is at most this much larger
+	// than needed, so that the texel grid (and with it the shadow edges) stays put.
+	const real_t radius_hysteresis = 1.25;
+
+	InstanceLightData *light = static_cast<InstanceLightData *>(p_instance->base_data);
+	InstanceLightData::DirectionalShadowFarCache &fc = light->directional_shadow_far_cache;
+	const RID base = p_instance->base;
+
+	const Vector3 x_vec = p_light_transform.basis.get_column(Vector3::AXIS_X).normalized();
+	const Vector3 y_vec = p_light_transform.basis.get_column(Vector3::AXIS_Y).normalized();
+	const Vector3 z_vec = p_light_transform.basis.get_column(Vector3::AXIS_Z).normalized();
+
+	// The view slice of this cascade, whichever way the camera turns, lies within this distance of the camera.
+	real_t needed_radius = 0.0;
+	for (int j = 0; j < 8; j++) {
+		needed_radius = MAX(needed_radius, p_cam_origin.distance_to(p_endpoints[j]));
+	}
+
+	const real_t update_interval = RSG::light_storage->light_get_param(base, RSE::LIGHT_PARAM_SHADOW_FAR_CACHE_UPDATE_INTERVAL);
+	const real_t min_update_interval = MAX(0.0, RSG::light_storage->light_get_param(base, RSE::LIGHT_PARAM_SHADOW_FAR_CACHE_MIN_UPDATE_INTERVAL));
+	const real_t margin = MAX(0.0, RSG::light_storage->light_get_param(base, RSE::LIGHT_PARAM_SHADOW_FAR_CACHE_MARGIN)) * p_max_distance;
+	const real_t angle_threshold = Math::deg_to_rad(MAX(0.0, RSG::light_storage->light_get_param(base, RSE::LIGHT_PARAM_SHADOW_FAR_CACHE_ANGLE_THRESHOLD)));
+	const real_t bias_scale = MAX(0.0, RSG::light_storage->light_get_param(base, RSE::LIGHT_PARAM_SHADOW_FAR_CACHE_BIAS_SCALE));
+	const real_t soft_shadow_angle = RSG::light_storage->light_get_param(base, RSE::LIGHT_PARAM_SIZE);
+	const uint32_t caster_mask = RSG::light_storage->light_get_shadow_caster_mask(base) & RSG::light_storage->light_directional_get_shadow_far_cache_caster_mask(base);
+	const uint64_t request_version = RSG::light_storage->light_directional_get_shadow_far_cache_request_version(base);
+	const uint64_t now_msec = OS::get_singleton()->get_ticks_msec();
+
+	bool update = false;
+	if (!fc.valid || !RSG::light_storage->light_instance_is_directional_shadow_far_cache_intact(light->instance, p_cascade)) {
+		// Nothing usable in the atlas.
+		update = true;
+	} else if (fc.cascade != p_cascade || fc.shadow_count != p_shadow_count || fc.shadow_index != p_shadow_index || fc.texture_size != p_texture_size || fc.pancake_size != p_pancake_size || fc.soft_shadow_angle != soft_shadow_angle || fc.caster_mask != caster_mask) {
+		// It would be rendered elsewhere in the atlas or with different content.
+		update = true;
+	} else if (p_cam_origin.distance_to(fc.center) + needed_radius > fc.coverage_radius * tolerance) {
+		// The view slice left the kept area.
+		update = true;
+	} else {
+		// atan2 keeps its precision for the tiny angles this is about, acos of the dot product does not.
+		const real_t angle = Math::atan2(fc.z_vec.cross(z_vec).length(), fc.z_vec.dot(z_vec));
+		if (angle > angle_threshold * 4.0) {
+			// The light jumped; do not wait.
+			update = true;
+		} else {
+			const real_t elapsed = real_t(now_msec - fc.last_update_msec) * 0.001;
+			const bool wanted = angle > angle_threshold || fc.request_version != request_version || fc.dirty;
+			update = update_interval <= 0.0 || elapsed >= update_interval || (wanted && elapsed >= min_update_interval);
+		}
+	}
+
+	Cull::Shadow::Cascade &cascade = cull.shadows[p_shadow_index].cascades[p_cascade];
+
+	if (update) {
+		const real_t wanted_radius = needed_radius + margin;
+		real_t coverage_radius = wanted_radius;
+		if (fc.coverage_radius > 0.0 && fc.texture_size == p_texture_size && fc.coverage_radius * tolerance >= wanted_radius && fc.coverage_radius <= wanted_radius * radius_hysteresis) {
+			coverage_radius = fc.coverage_radius;
+		}
+
+		// From here on this follows the regular cascade fitting, only with a sphere around the camera.
+		const Vector3 center = p_cam_origin;
+		const real_t radius = coverage_radius * p_texture_size / (p_texture_size - 2.0); // Add a texel by each side.
+		const real_t z_min_cam = z_vec.dot(center) - radius;
+		const real_t z_max = z_vec.dot(center) + radius + p_pancake_size;
+
+		real_t soft_shadow_expand = 0.0;
+		if (soft_shadow_angle > 0.0) {
+			soft_shadow_expand = Math::tan(Math::deg_to_rad(soft_shadow_angle)) * (z_max - z_min_cam);
+		}
+
+		const real_t unit = (radius + soft_shadow_expand) * 4.0 / p_texture_size;
+		const real_t x_max_cam = Math::snapped(x_vec.dot(center) + radius + soft_shadow_expand, unit);
+		const real_t x_min_cam = Math::snapped(x_vec.dot(center) - radius - soft_shadow_expand, unit);
+		const real_t y_max_cam = Math::snapped(y_vec.dot(center) + radius + soft_shadow_expand, unit);
+		const real_t y_min_cam = Math::snapped(y_vec.dot(center) - radius - soft_shadow_expand, unit);
+
+		// Everything which can cast into the kept area is rendered, not only what affects the current view.
+		Vector<Plane> light_frustum_planes;
+		light_frustum_planes.resize(6);
+		light_frustum_planes.write[0] = Plane(x_vec, x_max_cam);
+		light_frustum_planes.write[1] = Plane(-x_vec, -x_min_cam);
+		light_frustum_planes.write[2] = Plane(y_vec, y_max_cam);
+		light_frustum_planes.write[3] = Plane(-y_vec, -y_min_cam);
+		light_frustum_planes.write[4] = Plane(z_vec, z_max + 1e6);
+		light_frustum_planes.write[5] = Plane(-z_vec, -z_min_cam);
+		cascade.frustum = Frustum(light_frustum_planes);
+
+		const real_t half_x = (x_max_cam - x_min_cam) * 0.5;
+		const real_t half_y = (y_max_cam - y_min_cam) * 0.5;
+
+		fc.projection.set_orthogonal(-half_x, half_x, -half_y, half_y, 0, (z_max - z_min_cam));
+		fc.transform.basis = p_light_transform.basis;
+		fc.transform.origin = x_vec * (x_min_cam + half_x) + y_vec * (y_min_cam + half_y) + z_vec * z_max;
+		fc.zfar = z_max - z_min_cam;
+		fc.shadow_texel_size = radius * 2.0 / p_texture_size;
+		fc.bias_scale = z_max - z_min_cam;
+		fc.uv_scale = Vector2(1.0 / (x_max_cam - x_min_cam), 1.0 / (y_max_cam - y_min_cam));
+		fc.z_max = z_max;
+		fc.z_vec = z_vec;
+
+		fc.center = center;
+		fc.coverage_radius = coverage_radius;
+		fc.x_vec = x_vec;
+		fc.y_vec = y_vec;
+		fc.x_min = x_min_cam;
+		fc.x_max = x_max_cam;
+		fc.y_min = y_min_cam;
+		fc.y_max = y_max_cam;
+		fc.z_min = z_min_cam;
+
+		fc.cascade = p_cascade;
+		fc.shadow_count = p_shadow_count;
+		fc.shadow_index = p_shadow_index;
+		fc.texture_size = p_texture_size;
+		fc.pancake_size = p_pancake_size;
+		fc.soft_shadow_angle = soft_shadow_angle;
+		fc.caster_mask = caster_mask;
+
+		fc.request_version = request_version;
+		fc.last_update_msec = now_msec;
+		fc.dirty = false;
+		// Whether the cascade really gets rendered is checked through the light storage next time.
+		fc.valid = true;
+	}
+
+	cascade.projection = fc.projection;
+	cascade.transform = fc.transform;
+	cascade.zfar = fc.zfar;
+	cascade.split = p_split;
+	cascade.shadow_texel_size = fc.shadow_texel_size;
+	cascade.bias_scale = fc.bias_scale * bias_scale;
+	cascade.range_begin = fc.z_max - fc.z_vec.dot(p_cam_origin);
+	cascade.uv_scale = fc.uv_scale;
+	cascade.caster_mask = caster_mask;
+	cascade.skip = !update;
+	cascade.camera_independent = true;
+}
+
+void RendererSceneCull::_light_instance_setup_directional_shadow(int p_shadow_index, int p_shadow_count, Instance *p_instance, const Transform3D p_cam_transform, const Projection &p_cam_projection, bool p_cam_orthogonal, bool p_cam_vaspect) {
 	// For later tight culling, the light culler needs to know the details of the directional light.
 	light_culler->prepare_directional_light_begin(p_instance, p_shadow_index);
 
@@ -2227,8 +2370,21 @@ void RendererSceneCull::_light_instance_setup_directional_shadow(int p_shadow_in
 	cull.shadows[p_shadow_index].light_instance = light->instance;
 	cull.shadows[p_shadow_index].caster_mask = RSG::light_storage->light_get_shadow_caster_mask(p_instance->base);
 
+	// Far shadow cache: the last cascade of a PSSM light may be kept between frames.
+	int far_cache_cascade = -1;
+	if (splits > 1 && RSG::light_storage->light_directional_get_shadow_far_cache_mode(p_instance->base) != RSE::LIGHT_DIRECTIONAL_SHADOW_FAR_CACHE_DISABLED && RSG::light_storage->directional_shadow_far_cache_is_supported()) {
+		far_cache_cascade = splits - 1;
+	} else {
+		light->directional_shadow_far_cache.valid = false;
+	}
+	RSG::light_storage->light_instance_set_directional_shadow_far_cache_pass(light->instance, far_cache_cascade);
+
 	for (int i = 0; i < splits; i++) {
 		RENDER_TIMESTAMP("Cull DirectionalLight3D, Split " + itos(i));
+
+		cull.shadows[p_shadow_index].cascades[i].caster_mask = cull.shadows[p_shadow_index].caster_mask;
+		cull.shadows[p_shadow_index].cascades[i].skip = false;
+		cull.shadows[p_shadow_index].cascades[i].camera_independent = false;
 
 		// setup a camera matrix for that range!
 		Projection camera_matrix;
@@ -2252,6 +2408,10 @@ void RendererSceneCull::_light_instance_setup_directional_shadow(int p_shadow_in
 		ERR_CONTINUE(!res);
 
 		light_culler->prepare_directional_light_cascade(p_shadow_index, i, receiver_frustum_planes, endpoints);
+		if (i == far_cache_cascade) {
+			_light_instance_setup_directional_shadow_far_cache(p_shadow_index, p_shadow_count, i, p_instance, light_transform, p_cam_transform.origin, endpoints, distances[i + 1], max_distance, texture_size, pancake_size);
+			continue;
+		}
 
 		// obtain the light frustum ranges (given endpoints)
 
@@ -3266,14 +3426,20 @@ void RendererSceneCull::_scene_cull(CullData &cull_data, InstanceCullResult &cul
 
 			for (uint32_t j = 0; j < cull_data.cull->shadow_count; j++) {
 				for (uint32_t k = 0; k < cull_data.cull->shadows[j].cascade_count; k++) {
-					if (!light_culler->cull_directional_light(cull_data.scenario->instance_aabbs[i], j, k)) { // pass the cascade index
+					const Cull::Shadow::Cascade &cascade = cull_data.cull->shadows[j].cascades[k];
+					if (cascade.skip) {
+						// Kept from an earlier frame (far shadow cache).
 						continue;
 					}
-					if (IN_FRUSTUM(cull_data.cull->shadows[j].cascades[k].frustum) && VIS_CHECK) {
+					// The light culler keeps only casters affecting the current view; a cascade which will be kept needs them all.
+					if (!cascade.camera_independent && !light_culler->cull_directional_light(cull_data.scenario->instance_aabbs[i], j, k)) { // pass the cascade index
+						continue;
+					}
+					if (IN_FRUSTUM(cascade.frustum) && VIS_CHECK) {
 						uint32_t base_type = idata.flags & InstanceData::FLAG_BASE_TYPE_MASK;
 
 						const bool is_inactive_particle = (base_type == RSE::INSTANCE_PARTICLES) && RSG::particles_storage->particles_is_inactive(idata.base_rid);
-						if (((1 << base_type) & RSE::INSTANCE_GEOMETRY_MASK) && idata.flags & InstanceData::FLAG_CAST_SHADOWS && (LAYER_CHECK & cull_data.cull->shadows[j].caster_mask) && !is_inactive_particle) {
+						if (((1 << base_type) & RSE::INSTANCE_GEOMETRY_MASK) && idata.flags & InstanceData::FLAG_CAST_SHADOWS && (LAYER_CHECK & cascade.caster_mask) && !is_inactive_particle) {
 							cull_result.directional_shadows[j].cascade_geometry_instances[k].push_back(idata.instance_geometry);
 							mesh_visible = true;
 						}
@@ -3412,7 +3578,7 @@ void RendererSceneCull::_render_scene(const RendererSceneRender::CameraData *p_c
 		RSG::light_storage->set_directional_shadow_count(lights_with_shadow.size());
 
 		for (int i = 0; i < lights_with_shadow.size(); i++) {
-			_light_instance_setup_directional_shadow(i, lights_with_shadow[i], p_camera_data->main_transform, p_camera_data->main_projection, p_camera_data->is_orthogonal, p_camera_data->vaspect);
+			_light_instance_setup_directional_shadow(i, lights_with_shadow.size(), lights_with_shadow[i], p_camera_data->main_transform, p_camera_data->main_projection, p_camera_data->is_orthogonal, p_camera_data->vaspect);
 		}
 	}
 
@@ -3510,6 +3676,10 @@ void RendererSceneCull::_render_scene(const RendererSceneRender::CameraData *p_c
 				const Cull::Shadow::Cascade &c = cull.shadows[i].cascades[j];
 				//			print_line("shadow " + itos(i) + " cascade " + itos(j) + " elements: " + itos(c.cull_result.size()));
 				RSG::light_storage->light_instance_set_shadow_transform(cull.shadows[i].light_instance, c.projection, c.transform, c.zfar, c.split, j, c.shadow_texel_size, c.bias_scale, c.range_begin, c.uv_scale);
+				if (c.skip) {
+					// Far shadow cache: the cascade rendered earlier is still in the atlas.
+					continue;
+				}
 				if (max_shadows_used == MAX_UPDATE_SHADOWS) {
 					continue;
 				}

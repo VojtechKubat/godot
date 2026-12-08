@@ -338,6 +338,11 @@ public:
 	virtual void light_directional_set_blend_splits(RID p_light, bool p_enable) = 0;
 	virtual void light_directional_set_sky_mode(RID p_light, RSE::LightDirectionalSkyMode p_mode) = 0;
 
+	virtual void light_directional_set_shadow_far_cache_mode(RID p_light, RSE::LightDirectionalShadowFarCacheMode p_mode) = 0;
+	virtual void light_directional_set_shadow_far_cache_caster_mask(RID p_light, uint32_t p_caster_mask) = 0;
+	virtual void light_directional_request_shadow_far_cache_update(RID p_light) = 0;
+	virtual uint64_t light_directional_get_shadow_far_cache_update_count(RID p_light) const = 0;
+
 	virtual void light_area_set_size(RID p_light, const Vector2 &p_size) = 0;
 	virtual void light_area_set_normalize_energy(RID p_light, bool p_enabled) = 0;
 	virtual void light_area_set_texture(RID p_light, RID texture) = 0;
@@ -1114,6 +1119,7 @@ VARIANT_ENUM_CAST_EXT(RSE::LightBakeMode, RenderingServer::LightBakeMode);
 VARIANT_ENUM_CAST_EXT(RSE::LightOmniShadowMode, RenderingServer::LightOmniShadowMode);
 VARIANT_ENUM_CAST_EXT(RSE::LightDirectionalShadowMode, RenderingServer::LightDirectionalShadowMode);
 VARIANT_ENUM_CAST_EXT(RSE::LightDirectionalSkyMode, RenderingServer::LightDirectionalSkyMode);
+VARIANT_ENUM_CAST_EXT(RSE::LightDirectionalShadowFarCacheMode, RenderingServer::LightDirectionalShadowFarCacheMode);
 VARIANT_ENUM_CAST_EXT(RSE::LightProjectorFilter, RenderingServer::LightProjectorFilter);
 VARIANT_ENUM_CAST_EXT(RSE::ReflectionProbeUpdateMode, RenderingServer::ReflectionProbeUpdateMode);
 VARIANT_ENUM_CAST_EXT(RSE::ReflectionProbeAmbientMode, RenderingServer::ReflectionProbeAmbientMode);

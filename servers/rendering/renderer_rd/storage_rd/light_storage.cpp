@@ -164,6 +164,13 @@ void LightStorage::_light_initialize(RID p_light, RSE::LightType p_type) {
 	light.param[RSE::LIGHT_PARAM_TRANSMITTANCE_BIAS] = 0.05;
 	light.param[RSE::LIGHT_PARAM_INTENSITY] = p_type == RSE::LIGHT_DIRECTIONAL ? 100000.0 : 1000.0;
 	light.param[RSE::LIGHT_PARAM_CONTACT_SHADOW_BLUR] = 1.0;
+	light.param[RSE::LIGHT_PARAM_SHADOW_FAR_CACHE_UPDATE_INTERVAL] = 4.0;
+	light.param[RSE::LIGHT_PARAM_SHADOW_FAR_CACHE_MIN_UPDATE_INTERVAL] = 0.5;
+	light.param[RSE::LIGHT_PARAM_SHADOW_FAR_CACHE_MARGIN] = 0.25;
+	light.param[RSE::LIGHT_PARAM_SHADOW_FAR_CACHE_ANGLE_THRESHOLD] = 0.5;
+	light.param[RSE::LIGHT_PARAM_SHADOW_FAR_CACHE_BIAS_SCALE] = 1.0;
+	light.param[RSE::LIGHT_PARAM_SHADOW_FAR_CACHE_UPDATE_SLICES] = 1.0;
+	light.param[RSE::LIGHT_PARAM_SHADOW_FAR_CACHE_NEAR_RESOLUTION_SCALE] = 1.0;
 
 	light_owner.initialize_rid(p_light, light);
 }
@@ -422,6 +429,55 @@ bool LightStorage::light_directional_get_blend_splits(RID p_light) const {
 	return light->directional_blend_splits;
 }
 
+void LightStorage::light_directional_set_shadow_far_cache_mode(RID p_light, RSE::LightDirectionalShadowFarCacheMode p_mode) {
+	Light *light = light_owner.get_or_null(p_light);
+	ERR_FAIL_NULL(light);
+
+	light->directional_shadow_far_cache_mode = p_mode;
+}
+
+RSE::LightDirectionalShadowFarCacheMode LightStorage::light_directional_get_shadow_far_cache_mode(RID p_light) const {
+	const Light *light = light_owner.get_or_null(p_light);
+	ERR_FAIL_NULL_V(light, RSE::LIGHT_DIRECTIONAL_SHADOW_FAR_CACHE_DISABLED);
+
+	return light->directional_shadow_far_cache_mode;
+}
+
+void LightStorage::light_directional_set_shadow_far_cache_caster_mask(RID p_light, uint32_t p_caster_mask) {
+	Light *light = light_owner.get_or_null(p_light);
+	ERR_FAIL_NULL(light);
+
+	light->directional_shadow_far_cache_caster_mask = p_caster_mask;
+}
+
+uint32_t LightStorage::light_directional_get_shadow_far_cache_caster_mask(RID p_light) const {
+	const Light *light = light_owner.get_or_null(p_light);
+	ERR_FAIL_NULL_V(light, 0);
+
+	return light->directional_shadow_far_cache_caster_mask;
+}
+
+void LightStorage::light_directional_request_shadow_far_cache_update(RID p_light) {
+	Light *light = light_owner.get_or_null(p_light);
+	ERR_FAIL_NULL(light);
+
+	light->directional_shadow_far_cache_request_version++;
+}
+
+uint64_t LightStorage::light_directional_get_shadow_far_cache_request_version(RID p_light) const {
+	const Light *light = light_owner.get_or_null(p_light);
+	ERR_FAIL_NULL_V(light, 0);
+
+	return light->directional_shadow_far_cache_request_version;
+}
+
+uint64_t LightStorage::light_directional_get_shadow_far_cache_update_count(RID p_light) const {
+	const Light *light = light_owner.get_or_null(p_light);
+	ERR_FAIL_NULL_V(light, 0);
+
+	return light->directional_shadow_far_cache_update_count;
+}
+
 void LightStorage::light_directional_set_sky_mode(RID p_light, RSE::LightDirectionalSkyMode p_mode) {
 	Light *light = light_owner.get_or_null(p_light);
 	ERR_FAIL_NULL(light);
@@ -605,6 +661,7 @@ void LightStorage::light_instance_free(RID p_light) {
 		ForwardIDType forward_id_type = _light_type_to_forward_id_type(light_instance->light_type);
 		ForwardIDStorage::get_singleton()->free_forward_id(forward_id_type, light_instance->forward_id);
 	}
+	_directional_shadow_far_cache_forget(p_light);
 	light_instance_owner.free(p_light);
 }
 
@@ -2808,10 +2865,77 @@ void LightStorage::directional_shadow_atlas_set_size(int p_size, bool p_16_bits)
 	directional_shadow.size = p_size;
 	directional_shadow.use_16_bits = p_16_bits;
 
+	// Whatever was kept in the atlas is gone (or does not match the new layout).
+	directional_shadow.far_cache_rects.clear();
+
 	if (directional_shadow.depth.is_valid()) {
 		RD::get_singleton()->free_rid(directional_shadow.depth);
 		directional_shadow.depth = RID();
 		RendererSceneRenderRD::get_singleton()->base_uniforms_changed();
+	}
+}
+
+/* DIRECTIONAL SHADOW FAR CACHE */
+
+void LightStorage::_directional_shadow_far_cache_forget(RID p_light_instance) {
+	LocalVector<DirectionalShadow::FarCacheRect> &rects = directional_shadow.far_cache_rects;
+	for (uint32_t i = 0; i < rects.size();) {
+		if (rects[i].light_instance == p_light_instance) {
+			rects.remove_at_unordered(i);
+		} else {
+			i++;
+		}
+	}
+}
+
+void LightStorage::light_instance_set_directional_shadow_far_cache_pass(RID p_light_instance, int p_pass) {
+	LightInstance *light_instance = light_instance_owner.get_or_null(p_light_instance);
+	ERR_FAIL_NULL(light_instance);
+
+	if (light_instance->directional_shadow_far_cache_pass == p_pass) {
+		return;
+	}
+	light_instance->directional_shadow_far_cache_pass = p_pass;
+	// What was kept belongs to another cascade (or nothing is kept anymore).
+	_directional_shadow_far_cache_forget(p_light_instance);
+}
+
+bool LightStorage::light_instance_is_directional_shadow_far_cache_intact(RID p_light_instance, int p_pass) const {
+	if (directional_shadow.depth.is_null()) {
+		return false;
+	}
+	for (const DirectionalShadow::FarCacheRect &r : directional_shadow.far_cache_rects) {
+		if (r.light_instance == p_light_instance && r.pass == p_pass) {
+			return true;
+		}
+	}
+	return false;
+}
+
+void LightStorage::directional_shadow_pass_rendered(RID p_light_instance, int p_pass, const Rect2i &p_atlas_rect) {
+	// Anything kept under the written rect is overwritten, and so is an older version of this cascade.
+	LocalVector<DirectionalShadow::FarCacheRect> &rects = directional_shadow.far_cache_rects;
+	for (uint32_t i = 0; i < rects.size();) {
+		const DirectionalShadow::FarCacheRect &r = rects[i];
+		if ((r.light_instance == p_light_instance && r.pass == p_pass) || r.rect.intersects(p_atlas_rect)) {
+			rects.remove_at_unordered(i);
+		} else {
+			i++;
+		}
+	}
+
+	const LightInstance *light_instance = light_instance_owner.get_or_null(p_light_instance);
+	if (light_instance && light_instance->directional_shadow_far_cache_pass == p_pass) {
+		DirectionalShadow::FarCacheRect kept;
+		kept.light_instance = p_light_instance;
+		kept.pass = p_pass;
+		kept.rect = p_atlas_rect;
+		rects.push_back(kept);
+
+		Light *light = light_owner.get_or_null(light_instance->light);
+		if (light) {
+			light->directional_shadow_far_cache_update_count++;
+		}
 	}
 }
 

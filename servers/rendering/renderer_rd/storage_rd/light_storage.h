@@ -77,6 +77,10 @@ private:
 		RSE::LightOmniShadowMode omni_shadow_mode = RSE::LIGHT_OMNI_SHADOW_DUAL_PARABOLOID;
 		RSE::LightDirectionalShadowMode directional_shadow_mode = RSE::LIGHT_DIRECTIONAL_SHADOW_ORTHOGONAL;
 		bool directional_blend_splits = false;
+		RSE::LightDirectionalShadowFarCacheMode directional_shadow_far_cache_mode = RSE::LIGHT_DIRECTIONAL_SHADOW_FAR_CACHE_DISABLED;
+		uint32_t directional_shadow_far_cache_caster_mask = 0xFFFFFFFF;
+		uint64_t directional_shadow_far_cache_request_version = 0;
+		uint64_t directional_shadow_far_cache_update_count = 0;
 		RSE::LightDirectionalSkyMode directional_sky_mode = RSE::LIGHT_DIRECTIONAL_SKY_MODE_LIGHT_AND_SKY;
 		Vector2 area_size = Vector2(1, 1);
 		bool area_normalize_energy = true;
@@ -125,6 +129,7 @@ private:
 		uint32_t light_directional_index = 0;
 
 		Rect2 directional_rect;
+		int directional_shadow_far_cache_pass = -1; // Cascade kept in the directional shadow atlas between frames.
 
 		HashSet<RID> shadow_atlases; //shadow atlases where this light is registered
 
@@ -451,7 +456,19 @@ private:
 		int size = 0;
 		bool use_16_bits = true;
 		int current_light = 0;
+
+		// Far shadow cache: cascades which were rendered to be kept and which
+		// nothing has written over since. While there are any, the atlas is
+		// not cleared as a whole.
+		struct FarCacheRect {
+			RID light_instance;
+			int pass = 0;
+			Rect2i rect;
+		};
+		LocalVector<FarCacheRect> far_cache_rects;
 	} directional_shadow;
+
+	void _directional_shadow_far_cache_forget(RID p_light_instance);
 
 	/* SHADOW CUBEMAPS */
 
@@ -526,6 +543,14 @@ public:
 	virtual bool light_directional_get_blend_splits(RID p_light) const override;
 	virtual void light_directional_set_sky_mode(RID p_light, RSE::LightDirectionalSkyMode p_mode) override;
 	virtual RSE::LightDirectionalSkyMode light_directional_get_sky_mode(RID p_light) const override;
+
+	virtual void light_directional_set_shadow_far_cache_mode(RID p_light, RSE::LightDirectionalShadowFarCacheMode p_mode) override;
+	virtual RSE::LightDirectionalShadowFarCacheMode light_directional_get_shadow_far_cache_mode(RID p_light) const override;
+	virtual void light_directional_set_shadow_far_cache_caster_mask(RID p_light, uint32_t p_caster_mask) override;
+	virtual uint32_t light_directional_get_shadow_far_cache_caster_mask(RID p_light) const override;
+	virtual void light_directional_request_shadow_far_cache_update(RID p_light) override;
+	virtual uint64_t light_directional_get_shadow_far_cache_request_version(RID p_light) const override;
+	virtual uint64_t light_directional_get_shadow_far_cache_update_count(RID p_light) const override;
 
 	virtual RSE::LightDirectionalShadowMode light_directional_get_shadow_mode(RID p_light) override;
 	virtual RSE::LightOmniShadowMode light_omni_get_shadow_mode(RID p_light) override;
@@ -1179,6 +1204,20 @@ public:
 
 	Rect2i get_directional_shadow_rect();
 	void update_directional_shadow_atlas();
+
+	/* DIRECTIONAL SHADOW FAR CACHE */
+
+	virtual bool directional_shadow_far_cache_is_supported() const override { return true; }
+	virtual void light_instance_set_directional_shadow_far_cache_pass(RID p_light_instance, int p_pass) override;
+	virtual bool light_instance_is_directional_shadow_far_cache_intact(RID p_light_instance, int p_pass) const override;
+
+	// True while the atlas holds a kept cascade. The renderer then must not clear the
+	// whole atlas; every directional shadow pass clears its own region instead.
+	_FORCE_INLINE_ bool directional_shadow_has_far_cache() const {
+		return !directional_shadow.far_cache_rects.is_empty();
+	}
+	// To be called by the renderer for every directional shadow pass it renders.
+	void directional_shadow_pass_rendered(RID p_light_instance, int p_pass, const Rect2i &p_atlas_rect);
 
 	_FORCE_INLINE_ RID directional_shadow_get_texture() {
 		return directional_shadow.depth;

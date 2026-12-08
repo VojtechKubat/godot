@@ -428,6 +428,8 @@ func _test_integrity() -> void:
 ## Maska vrhačů mezipaměti: vyloučená vrstva ve vzdálené kaskádě stín nevrhá.
 func _test_mask() -> void:
 	mover.visible = true
+	# Z výšky je stín pohyblivého kvádru na zemi dobře vidět (leží celý ve vzdálené kaskádě).
+	_cam_at(Vector3(0.0, 400.0, 0.0), -35.0, 0.0)
 	_cfg({"mode": 1, "update_interval": 1000.0, "caster_mask": 1})
 	await _settle(6)
 	var with_caster := await _shot("mask_excluded_cast_on")

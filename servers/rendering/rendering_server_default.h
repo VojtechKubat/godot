@@ -510,6 +510,11 @@ public:
 	FUNC2(light_directional_set_blend_splits, RID, bool)
 	FUNC2(light_directional_set_sky_mode, RID, RSE::LightDirectionalSkyMode)
 
+	FUNC2(light_directional_set_shadow_far_cache_mode, RID, RSE::LightDirectionalShadowFarCacheMode)
+	FUNC2(light_directional_set_shadow_far_cache_caster_mask, RID, uint32_t)
+	FUNC1(light_directional_request_shadow_far_cache_update, RID)
+	FUNC1RC(uint64_t, light_directional_get_shadow_far_cache_update_count, RID)
+
 	FUNC2(light_area_set_size, RID, const Vector2 &)
 	FUNC2(light_area_set_normalize_energy, RID, bool)
 	FUNC2(light_area_set_texture, RID, RID)

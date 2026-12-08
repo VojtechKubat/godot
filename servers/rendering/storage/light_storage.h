@@ -79,6 +79,16 @@ public:
 	virtual RSE::LightDirectionalShadowMode light_directional_get_shadow_mode(RID p_light) = 0;
 	virtual RSE::LightOmniShadowMode light_omni_get_shadow_mode(RID p_light) = 0;
 
+	// Far shadow cache of directional lights. Storages which do not keep the
+	// directional shadow atlas between frames use these defaults (cache disabled).
+	virtual void light_directional_set_shadow_far_cache_mode(RID p_light, RSE::LightDirectionalShadowFarCacheMode p_mode) {}
+	virtual RSE::LightDirectionalShadowFarCacheMode light_directional_get_shadow_far_cache_mode(RID p_light) const { return RSE::LIGHT_DIRECTIONAL_SHADOW_FAR_CACHE_DISABLED; }
+	virtual void light_directional_set_shadow_far_cache_caster_mask(RID p_light, uint32_t p_caster_mask) {}
+	virtual uint32_t light_directional_get_shadow_far_cache_caster_mask(RID p_light) const { return 0xFFFFFFFF; }
+	virtual void light_directional_request_shadow_far_cache_update(RID p_light) {}
+	virtual uint64_t light_directional_get_shadow_far_cache_request_version(RID p_light) const { return 0; }
+	virtual uint64_t light_directional_get_shadow_far_cache_update_count(RID p_light) const { return 0; }
+
 	virtual void light_area_set_size(RID p_light, const Vector2 &p_size) = 0;
 	virtual Vector2 light_area_get_size(RID p_light) const = 0;
 	virtual void light_area_set_normalize_energy(RID p_light, bool p_enabled) = 0;
@@ -214,4 +224,16 @@ public:
 	virtual void directional_shadow_atlas_set_size(int p_size, bool p_16_bits = true) = 0;
 	virtual int get_directional_light_shadow_size(RID p_light_instance) = 0;
 	virtual void set_directional_shadow_count(int p_count) = 0;
+
+	// Far shadow cache: a cascade of a light instance kept in the directional
+	// shadow atlas between frames. The scene culling decides when it is redrawn,
+	// the storage tracks whether the kept depth is still untouched.
+	virtual bool directional_shadow_far_cache_is_supported() const { return false; }
+	// Cascade (pass) of the light instance to keep, -1 for none. Set before the shadows of a frame are rendered.
+	virtual void light_instance_set_directional_shadow_far_cache_pass(RID p_light_instance, int p_pass) {}
+	// True if the kept cascade was rendered and nothing has written over it since.
+	virtual bool light_instance_is_directional_shadow_far_cache_intact(RID p_light_instance, int p_pass) const { return false; }
+	// Resolution of one cascade; differs from `get_directional_light_shadow_size()` when the
+	// cascades redrawn every frame use a reduced resolution next to a kept one.
+	virtual int get_directional_light_shadow_pass_size(RID p_light_instance, int p_pass) { return get_directional_light_shadow_size(p_light_instance); }
 };

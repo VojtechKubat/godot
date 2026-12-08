@@ -59,6 +59,13 @@ public:
 		PARAM_TRANSMITTANCE_BIAS = RSE::LIGHT_PARAM_TRANSMITTANCE_BIAS,
 		PARAM_INTENSITY = RSE::LIGHT_PARAM_INTENSITY,
 		PARAM_CONTACT_SHADOW_BLUR = RSE::LIGHT_PARAM_CONTACT_SHADOW_BLUR,
+		PARAM_SHADOW_FAR_CACHE_UPDATE_INTERVAL = RSE::LIGHT_PARAM_SHADOW_FAR_CACHE_UPDATE_INTERVAL,
+		PARAM_SHADOW_FAR_CACHE_MIN_UPDATE_INTERVAL = RSE::LIGHT_PARAM_SHADOW_FAR_CACHE_MIN_UPDATE_INTERVAL,
+		PARAM_SHADOW_FAR_CACHE_MARGIN = RSE::LIGHT_PARAM_SHADOW_FAR_CACHE_MARGIN,
+		PARAM_SHADOW_FAR_CACHE_ANGLE_THRESHOLD = RSE::LIGHT_PARAM_SHADOW_FAR_CACHE_ANGLE_THRESHOLD,
+		PARAM_SHADOW_FAR_CACHE_BIAS_SCALE = RSE::LIGHT_PARAM_SHADOW_FAR_CACHE_BIAS_SCALE,
+		PARAM_SHADOW_FAR_CACHE_UPDATE_SLICES = RSE::LIGHT_PARAM_SHADOW_FAR_CACHE_UPDATE_SLICES,
+		PARAM_SHADOW_FAR_CACHE_NEAR_RESOLUTION_SCALE = RSE::LIGHT_PARAM_SHADOW_FAR_CACHE_NEAR_RESOLUTION_SCALE,
 		PARAM_MAX = RSE::LIGHT_PARAM_MAX
 	};
 
@@ -179,10 +186,19 @@ public:
 		SKY_MODE_SKY_ONLY,
 	};
 
+	// The farthest shadow cascade kept between frames instead of being redrawn every frame.
+	enum FarCacheMode {
+		FAR_CACHE_DISABLED,
+		FAR_CACHE_MANUAL,
+		FAR_CACHE_AUTO,
+	};
+
 private:
 	bool blend_splits;
 	ShadowMode shadow_mode;
 	SkyMode sky_mode = SKY_MODE_LIGHT_AND_SKY;
+	FarCacheMode far_cache_mode = FAR_CACHE_DISABLED;
+	uint32_t far_cache_caster_mask = 0xFFFFFFFF;
 
 protected:
 	static void _bind_methods();
@@ -198,11 +214,21 @@ public:
 	void set_sky_mode(SkyMode p_mode);
 	SkyMode get_sky_mode() const;
 
+	void set_far_cache_mode(FarCacheMode p_mode);
+	FarCacheMode get_far_cache_mode() const;
+
+	void set_far_cache_caster_mask(uint32_t p_mask);
+	uint32_t get_far_cache_caster_mask() const;
+
+	void request_far_cache_update();
+	uint64_t get_far_cache_update_count() const;
+
 	DirectionalLight3D();
 };
 
 VARIANT_ENUM_CAST(DirectionalLight3D::ShadowMode)
 VARIANT_ENUM_CAST(DirectionalLight3D::SkyMode)
+VARIANT_ENUM_CAST(DirectionalLight3D::FarCacheMode)
 
 class OmniLight3D : public Light3D {
 	GDCLASS(OmniLight3D, Light3D);
