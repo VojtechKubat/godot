@@ -207,7 +207,28 @@
 		<constant name="PARAM_CONTACT_SHADOW_BLUR" value="21" enum="Param">
 			Constant for accessing [member shadow_contact_shadows_blur].
 		</constant>
-		<constant name="PARAM_MAX" value="22" enum="Param">
+		<constant name="PARAM_SHADOW_FAR_CACHE_UPDATE_INTERVAL" value="22" enum="Param">
+			Constant for accessing [member DirectionalLight3D.directional_shadow_far_cache_update_interval].
+		</constant>
+		<constant name="PARAM_SHADOW_FAR_CACHE_MIN_UPDATE_INTERVAL" value="23" enum="Param">
+			Constant for accessing [member DirectionalLight3D.directional_shadow_far_cache_min_update_interval].
+		</constant>
+		<constant name="PARAM_SHADOW_FAR_CACHE_MARGIN" value="24" enum="Param">
+			Constant for accessing [member DirectionalLight3D.directional_shadow_far_cache_margin].
+		</constant>
+		<constant name="PARAM_SHADOW_FAR_CACHE_ANGLE_THRESHOLD" value="25" enum="Param">
+			Constant for accessing [member DirectionalLight3D.directional_shadow_far_cache_light_angle_threshold].
+		</constant>
+		<constant name="PARAM_SHADOW_FAR_CACHE_BIAS_SCALE" value="26" enum="Param">
+			Constant for accessing [member DirectionalLight3D.directional_shadow_far_cache_bias_scale].
+		</constant>
+		<constant name="PARAM_SHADOW_FAR_CACHE_UPDATE_SLICES" value="27" enum="Param">
+			Constant for accessing [member DirectionalLight3D.directional_shadow_far_cache_update_slices].
+		</constant>
+		<constant name="PARAM_SHADOW_FAR_CACHE_NEAR_RESOLUTION_SCALE" value="28" enum="Param">
+			Constant for accessing [member DirectionalLight3D.directional_shadow_far_cache_near_resolution_scale].
+		</constant>
+		<constant name="PARAM_MAX" value="29" enum="Param">
 			Represents the size of the [enum Param] enum.
 		</constant>
 		<constant name="BAKE_DISABLED" value="0" enum="BakeMode">

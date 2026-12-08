@@ -969,9 +969,19 @@ void RendererSceneCull::instance_set_layer_mask(RID p_instance, uint32_t p_mask)
 		singleton->_instance_queue_update(instance, false, false);
 	}
 
+	// Far shadow cache: a caster may leave the layers of a kept cascade (checked with the old mask) or enter them (with the new one).
+	const bool far_cache_caster = ((1 << instance->base_type) & RSE::INSTANCE_GEOMETRY_MASK) && instance->base_data && instance->scenario && instance->visible && static_cast<InstanceGeometryData *>(instance->base_data)->can_cast_shadows;
+	if (far_cache_caster) {
+		_directional_shadow_far_cache_caster_changed(instance, instance->transformed_aabb);
+	}
+
 	instance->layer_mask = p_mask;
 	if (instance->scenario && instance->array_index >= 0) {
 		instance->scenario->instance_data[instance->array_index].layer_mask = p_mask;
+	}
+
+	if (far_cache_caster) {
+		_directional_shadow_far_cache_caster_changed(instance, instance->transformed_aabb);
 	}
 
 	if ((1 << instance->base_type) & RSE::INSTANCE_GEOMETRY_MASK && instance->base_data) {
@@ -2216,6 +2226,12 @@ void RendererSceneCull::_directional_shadow_far_cache_caster_changed(const Insta
 		}
 
 		fc.dirty = true;
+
+		if (OS::get_singleton()->is_stdout_verbose()) {
+			// Helps to find the casters which should be left out with the caster mask of the cache.
+			Object *owner = ObjectDB::get_instance(p_instance->object_id);
+			print_line(vformat("Far shadow cache invalidated by %s, AABB %s.", owner ? owner->to_string() : String("an instance without a node"), String(p_aabb)));
+		}
 	}
 }
 
@@ -2414,8 +2430,11 @@ void RendererSceneCull::_light_instance_setup_directional_shadow(int p_shadow_in
 	cull.shadows[p_shadow_index].caster_mask = RSG::light_storage->light_get_shadow_caster_mask(p_instance->base);
 
 	// Far shadow cache: the last cascade of a PSSM light may be kept between frames.
+	// Not for orthogonal cameras: their splits divide the whole depth range of the camera (the maximum
+	// shadow distance is ignored above), so a cascade fitted around the camera position would cover
+	// an area far larger than the view.
 	int far_cache_cascade = -1;
-	if (splits > 1 && RSG::light_storage->light_directional_get_shadow_far_cache_mode(p_instance->base) != RSE::LIGHT_DIRECTIONAL_SHADOW_FAR_CACHE_DISABLED && RSG::light_storage->directional_shadow_far_cache_is_supported()) {
+	if (splits > 1 && !p_cam_orthogonal && RSG::light_storage->light_directional_get_shadow_far_cache_mode(p_instance->base) != RSE::LIGHT_DIRECTIONAL_SHADOW_FAR_CACHE_DISABLED && RSG::light_storage->directional_shadow_far_cache_is_supported()) {
 		far_cache_cascade = splits - 1;
 	} else {
 		light->directional_shadow_far_cache.valid = false;

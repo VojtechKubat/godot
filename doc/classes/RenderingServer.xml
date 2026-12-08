@@ -2138,12 +2138,42 @@
 				Sets the extents (width and height) in meters for this area light. Equivalent to [member AreaLight3D.area_size].
 			</description>
 		</method>
+		<method name="light_directional_get_shadow_far_cache_update_count" qualifiers="const">
+			<return type="int" />
+			<param index="0" name="light" type="RID" />
+			<description>
+				Returns how many times the far shadow cache of the directional light was rendered. Equivalent to [method DirectionalLight3D.get_far_cache_update_count].
+			</description>
+		</method>
+		<method name="light_directional_request_shadow_far_cache_update">
+			<return type="void" />
+			<param index="0" name="light" type="RID" />
+			<description>
+				Requests an update of the far shadow cache of the directional light. Equivalent to [method DirectionalLight3D.request_far_cache_update].
+			</description>
+		</method>
 		<method name="light_directional_set_blend_splits">
 			<return type="void" />
 			<param index="0" name="light" type="RID" />
 			<param index="1" name="enable" type="bool" />
 			<description>
 				If [code]true[/code], this directional light will blend between shadow map splits resulting in a smoother transition between them. Equivalent to [member DirectionalLight3D.directional_shadow_blend_splits].
+			</description>
+		</method>
+		<method name="light_directional_set_shadow_far_cache_caster_mask">
+			<return type="void" />
+			<param index="0" name="light" type="RID" />
+			<param index="1" name="mask" type="int" />
+			<description>
+				Sets the render layers which cast shadows into the far shadow cache of the directional light. Equivalent to [member DirectionalLight3D.directional_shadow_far_cache_caster_mask].
+			</description>
+		</method>
+		<method name="light_directional_set_shadow_far_cache_mode">
+			<return type="void" />
+			<param index="0" name="light" type="RID" />
+			<param index="1" name="mode" type="int" enum="RenderingServer.LightDirectionalShadowFarCacheMode" />
+			<description>
+				Sets the far shadow cache mode of the directional light. Equivalent to [member DirectionalLight3D.directional_shadow_far_cache_mode].
 			</description>
 		</method>
 		<method name="light_directional_set_shadow_mode">
@@ -5173,7 +5203,28 @@
 		<constant name="LIGHT_PARAM_CONTACT_SHADOW_BLUR" value="21" enum="LightParam">
 			Blurs the edges of the contact shadow. [code]0.0[/code] produces sharp shadows; higher values increase the noise magnitude.
 		</constant>
-		<constant name="LIGHT_PARAM_MAX" value="22" enum="LightParam">
+		<constant name="LIGHT_PARAM_SHADOW_FAR_CACHE_UPDATE_INTERVAL" value="22" enum="LightParam">
+			The maximum age of the far shadow cache of a directional light in seconds.
+		</constant>
+		<constant name="LIGHT_PARAM_SHADOW_FAR_CACHE_MIN_UPDATE_INTERVAL" value="23" enum="LightParam">
+			The minimum time in seconds between two updates of the far shadow cache which are not required for correctness.
+		</constant>
+		<constant name="LIGHT_PARAM_SHADOW_FAR_CACHE_MARGIN" value="24" enum="LightParam">
+			The reserve of the area kept in the far shadow cache for camera movement, relative to the maximum shadow distance.
+		</constant>
+		<constant name="LIGHT_PARAM_SHADOW_FAR_CACHE_ANGLE_THRESHOLD" value="25" enum="LightParam">
+			The rotation of the light in degrees after which the far shadow cache is updated.
+		</constant>
+		<constant name="LIGHT_PARAM_SHADOW_FAR_CACHE_BIAS_SCALE" value="26" enum="LightParam">
+			Multiplies the shadow bias of the split kept in the far shadow cache.
+		</constant>
+		<constant name="LIGHT_PARAM_SHADOW_FAR_CACHE_UPDATE_SLICES" value="27" enum="LightParam">
+			The number of frames an update of the far shadow cache is spread over. Reserved, has no effect yet.
+		</constant>
+		<constant name="LIGHT_PARAM_SHADOW_FAR_CACHE_NEAR_RESOLUTION_SCALE" value="28" enum="LightParam">
+			The resolution of the shadow splits rendered every frame, relative to their part of the directional shadow atlas, while the far shadow cache is enabled.
+		</constant>
+		<constant name="LIGHT_PARAM_MAX" value="29" enum="LightParam">
 			Represents the size of the [enum LightParam] enum.
 		</constant>
 		<constant name="LIGHT_BAKE_DISABLED" value="0" enum="LightBakeMode">
@@ -5199,6 +5250,15 @@
 		</constant>
 		<constant name="LIGHT_DIRECTIONAL_SHADOW_PARALLEL_4_SPLITS" value="2" enum="LightDirectionalShadowMode">
 			Use 4 splits for shadow projection when using directional light.
+		</constant>
+		<constant name="LIGHT_DIRECTIONAL_SHADOW_FAR_CACHE_DISABLED" value="0" enum="LightDirectionalShadowFarCacheMode">
+			The most distant shadow split of the directional light is fitted and rendered every frame.
+		</constant>
+		<constant name="LIGHT_DIRECTIONAL_SHADOW_FAR_CACHE_MANUAL" value="1" enum="LightDirectionalShadowFarCacheMode">
+			The most distant shadow split is kept in the far shadow cache and updated by time, camera movement, light rotation and on request.
+		</constant>
+		<constant name="LIGHT_DIRECTIONAL_SHADOW_FAR_CACHE_AUTO" value="2" enum="LightDirectionalShadowFarCacheMode">
+			Like [constant LIGHT_DIRECTIONAL_SHADOW_FAR_CACHE_MANUAL], and the cache is also updated when a shadow caster changes inside the kept area.
 		</constant>
 		<constant name="LIGHT_DIRECTIONAL_SKY_MODE_LIGHT_AND_SKY" value="0" enum="LightDirectionalSkyMode">
 			Use DirectionalLight3D in both sky rendering and scene lighting.

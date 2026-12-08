@@ -4,7 +4,7 @@ extends Node3D
 ## Spuštění (okno, ne --headless):
 ##   godot --path cybersim/far_shadow_cache_test -- --test=all --out=<abs. složka> [--ref=<složka>]
 ## Testy: disabled, static, rotation, translation, light, timer, request, integrity, mask, auto,
-## near_scale, bench (měření, není součástí all), all.
+## near_scale, ortho, bench (měření, není součástí all), all.
 ## `--ref=` je složka se snímky `disabled_*.png` z neupraveného enginu (test `disabled` je porovná).
 ## Nové vlastnosti se nastavují dynamicky (`set`/`call`), takže skript běží i na neupraveném enginu.
 
@@ -47,7 +47,7 @@ func _ready() -> void:
 		"disabled": _test_disabled, "static": _test_static, "rotation": _test_rotation,
 		"translation": _test_translation, "light": _test_light, "timer": _test_timer,
 		"request": _test_request, "integrity": _test_integrity, "mask": _test_mask,
-		"auto": _test_auto, "near_scale": _test_near_scale,
+		"auto": _test_auto, "near_scale": _test_near_scale, "ortho": _test_ortho,
 	}
 	if test == "bench":
 		await _bench()
@@ -140,6 +140,7 @@ func _build() -> void:
 
 func _reset() -> void:
 	_cam(0)
+	cam.projection = Camera3D.PROJECTION_PERSPECTIVE
 	sun.rotation_degrees = Vector3(-50.0, -30.0, 0.0)
 	sun.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_4_SPLITS
 	mover.visible = false
@@ -485,6 +486,15 @@ func _test_auto() -> void:
 	mover.position.x += 50.0
 	await _settle(5)
 	_check(_count() == c0, "Auto, posun vrhače mimo masku: bez obnovy (%d)" % (_count() - c0))
+	# Změna vrstvy vrhače: vstup do masky i odchod z ní obnoví.
+	var layers_before := mover.layers
+	mover.layers = 1
+	await _settle(5)
+	_check(_count() == c0 + 1, "Auto, vrhač vstoupil do masky změnou vrstvy: jedna obnova (%d)" % (_count() - c0))
+	c0 = _count()
+	mover.layers = layers_before
+	await _settle(5)
+	_check(_count() == c0 + 1, "Auto, vrhač opustil masku změnou vrstvy: jedna obnova (%d)" % (_count() - c0))
 	_cfg({"caster_mask": 0xFFFFFFFF})
 	await _settle(5)
 	# Odchod z pokrytého objemu obnoví, pohyb mimo něj už ne.
@@ -559,6 +569,34 @@ func _test_near_scale() -> void:
 
 ## Doba vykreslení viewportu (CPU + GPU, ms) pro několik nastavení; strop 240 FPS platí.
 ## Kamera se otáčí a pomalu letí, takže se střídají snímky s obnovou a bez ní.
+## Pravoúhlá kamera mezipaměť nepoužívá (engine u ní dosah stínů ignoruje a kaskády dělí celý
+## rozsah hloubky kamery): žádná obnova a obraz jako s vypnutou mezipamětí.
+func _test_ortho() -> void:
+	_cam_at(Vector3(300, 300, 300), -35.0, 45.0)
+	cam.projection = Camera3D.PROJECTION_ORTHOGONAL
+	cam.size = 300.0
+	_cfg({"mode": 0})
+	await _settle(6)
+	var off := await _shot("ortho_disabled")
+	_cfg({"mode": 1, "update_interval": 0.0})
+	await _settle(4)
+	var c0 := _count()
+	await _settle(10)
+	_check(_count() == c0, "pravoúhlá kamera: mezipaměť se nepoužije ani s intervalem 0 (%d obnov)" % (_count() - c0))
+	var on := await _shot("ortho_enabled")
+	var d := _diff(off, on)
+	_check(d.same, "pravoúhlá kamera: obraz jako s vypnutou mezipamětí (%s)" % _dtext(d))
+	# Návrat k perspektivě mezipaměť znovu zapne.
+	c0 = _count()
+	cam.projection = Camera3D.PROJECTION_PERSPECTIVE
+	_cfg({"update_interval": 1000.0})
+	await _settle(6)
+	_check(_count() == c0 + 1, "perspektiva po pravoúhlé kameře: mezipaměť vykreslena jednou (%d)" % (_count() - c0))
+	c0 = _count()
+	await _settle(10)
+	_check(_count() == c0, "perspektiva po pravoúhlé kameře: dál bez obnovy (%d)" % (_count() - c0))
+
+
 func _bench() -> void:
 	var vp := get_viewport().get_viewport_rid()
 	RenderingServer.viewport_set_measure_render_time(vp, true)
