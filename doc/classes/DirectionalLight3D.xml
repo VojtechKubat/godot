@@ -11,12 +11,53 @@
 		<link title="3D lights and shadows">$DOCS_URL/tutorials/3d/lights_and_shadows.html#directional-light</link>
 		<link title="Faking global illumination">$DOCS_URL/tutorials/3d/global_illumination/faking_global_illumination.html</link>
 	</tutorials>
+	<methods>
+		<method name="get_far_cache_update_count" qualifiers="const">
+			<return type="int" />
+			<description>
+				Returns how many times the far shadow cache of this light was rendered since the light was created. Useful for debugging and for measuring how often the cache is updated. See [member directional_shadow_far_cache_mode].
+			</description>
+		</method>
+		<method name="request_far_cache_update">
+			<return type="void" />
+			<description>
+				Requests an update of the far shadow cache. The update happens at the next frame which is at least [member directional_shadow_far_cache_min_update_interval] seconds after the previous update. See [member directional_shadow_far_cache_mode].
+			</description>
+		</method>
+	</methods>
 	<members>
 		<member name="directional_shadow_blend_splits" type="bool" setter="set_blend_splits" getter="is_blend_splits_enabled" default="false">
 			If [code]true[/code], shadow detail is sacrificed in exchange for smoother transitions between splits. Enabling shadow blend splitting also has a moderate performance cost. This is ignored when [member directional_shadow_mode] is [constant SHADOW_ORTHOGONAL].
 		</member>
 		<member name="directional_shadow_fade_start" type="float" setter="set_param" getter="get_param" default="0.8">
 			Proportion of [member directional_shadow_max_distance] at which point the shadow starts to fade. At [member directional_shadow_max_distance], the shadow will disappear. The default value is a balance between smooth fading and distant shadow visibility. If the camera moves fast and the [member directional_shadow_max_distance] is low, consider lowering [member directional_shadow_fade_start] below [code]0.8[/code] to make shadow transitions less noticeable. On the other hand, if you tuned [member directional_shadow_max_distance] to cover the entire scene, you can set [member directional_shadow_fade_start] to [code]1.0[/code] to prevent the shadow from fading in the distance (it will suddenly cut off instead).
+		</member>
+		<member name="directional_shadow_far_cache_bias_scale" type="float" setter="set_param" getter="get_param" default="1.0">
+			Multiplies the shadow bias of the split kept in the far shadow cache. The bias of a split grows with its depth range, which is large for the kept split. Lower values bring back shadows of small objects, too low values cause shadow acne.
+		</member>
+		<member name="directional_shadow_far_cache_caster_mask" type="int" setter="set_far_cache_caster_mask" getter="get_far_cache_caster_mask" default="4294967295">
+			The render layers which cast shadows into the far shadow cache. Combined with [member Light3D.shadow_caster_mask]. Use it to exclude moving objects and to make updates cheaper.
+		</member>
+		<member name="directional_shadow_far_cache_light_angle_threshold" type="float" setter="set_param" getter="get_param" default="0.5">
+			The rotation of the light in degrees after which the far shadow cache is updated (not sooner than [member directional_shadow_far_cache_min_update_interval] after the previous update). A rotation above 4 times this value updates the cache immediately.
+		</member>
+		<member name="directional_shadow_far_cache_margin" type="float" setter="set_param" getter="get_param" default="0.25">
+			The reserve of the area kept in the far shadow cache for camera movement, relative to [member directional_shadow_max_distance]. The camera can move by this distance before the cache has to be updated. Higher values cause fewer updates while moving, but lower the texel density of the kept split.
+		</member>
+		<member name="directional_shadow_far_cache_min_update_interval" type="float" setter="set_param" getter="get_param" default="0.5">
+			The minimum time in seconds between two updates of the far shadow cache caused by a light rotation above [member directional_shadow_far_cache_light_angle_threshold], by [method request_far_cache_update] or by a changed shadow caster. Updates which are required for correctness (the camera has left the kept area, the shadow atlas has changed) are not delayed.
+		</member>
+		<member name="directional_shadow_far_cache_mode" type="int" setter="set_far_cache_mode" getter="get_far_cache_mode" enum="DirectionalLight3D.FarCacheMode" default="0">
+			If not [constant FAR_CACHE_DISABLED], the most distant shadow split is not rendered every frame. It is fitted around the camera position (independently of the camera rotation), rendered once and kept in the directional shadow atlas until an update is needed: the camera has moved out of the kept area, the light has rotated, [member directional_shadow_far_cache_update_interval] has elapsed, an update was requested with [method request_far_cache_update] or (in [constant FAR_CACHE_AUTO]) a shadow caster has changed. Only used when [member directional_shadow_mode] is [constant SHADOW_PARALLEL_2_SPLITS] or [constant SHADOW_PARALLEL_4_SPLITS], and only by the Forward+ and Mobile renderers.[br][b]Note:[/b] Objects which move should be excluded with [member directional_shadow_far_cache_caster_mask], otherwise their shadows in the most distant split stay in place until the next update.[br][b]Note:[/b] The kept split covers the whole surroundings of the camera, so its texel density is lower than that of a split fitted every frame. Use a larger directional shadow atlas together with [member directional_shadow_far_cache_near_resolution_scale] to compensate.
+		</member>
+		<member name="directional_shadow_far_cache_near_resolution_scale" type="float" setter="set_param" getter="get_param" default="1.0">
+			The resolution of the shadow splits which are rendered every frame, relative to their part of the directional shadow atlas. Only used while the far shadow cache is enabled. For example an atlas of 8192 with a value of [code]0.5[/code] keeps these splits at the cost of an atlas of 4096 while the kept split has 4 times more texels.
+		</member>
+		<member name="directional_shadow_far_cache_update_interval" type="float" setter="set_param" getter="get_param" default="4.0">
+			The maximum age of the far shadow cache in seconds. The cache is updated when it is older. A value of [code]0[/code] updates the cache every frame (useful for comparisons).
+		</member>
+		<member name="directional_shadow_far_cache_update_slices" type="float" setter="set_param" getter="get_param" default="1.0">
+			The number of frames an update of the far shadow cache is spread over. Reserved, has no effect yet.
 		</member>
 		<member name="directional_shadow_max_distance" type="float" setter="set_param" getter="get_param" default="100.0">
 			The maximum distance for shadow splits. Increasing this value will make directional shadows visible from further away, at the cost of lower overall shadow detail and performance (since more objects need to be included in the directional shadow rendering).
@@ -58,6 +99,15 @@
 		</constant>
 		<constant name="SKY_MODE_SKY_ONLY" value="2" enum="SkyMode">
 			Makes the light visible to sky shaders only. When using this mode the light will not cast light into the scene (either through direct lighting or through global illumination), but can be accessed through sky shaders. This can be useful, for example, when you want to control sky effects without illuminating the scene (during a night cycle, for example).
+		</constant>
+		<constant name="FAR_CACHE_DISABLED" value="0" enum="FarCacheMode">
+			The most distant shadow split is fitted and rendered every frame (default).
+		</constant>
+		<constant name="FAR_CACHE_MANUAL" value="1" enum="FarCacheMode">
+			The most distant shadow split is kept in the far shadow cache. It is updated by time, camera movement, light rotation and [method request_far_cache_update].
+		</constant>
+		<constant name="FAR_CACHE_AUTO" value="2" enum="FarCacheMode">
+			Like [constant FAR_CACHE_MANUAL], and the far shadow cache is also updated when a shadow caster on a layer of [member directional_shadow_far_cache_caster_mask] appears, moves, changes or disappears inside the kept area.
 		</constant>
 	</constants>
 </class>
