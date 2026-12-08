@@ -453,6 +453,13 @@ void Light3D::_bind_methods() {
 	BIND_ENUM_CONSTANT(PARAM_SHADOW_BLUR);
 	BIND_ENUM_CONSTANT(PARAM_TRANSMITTANCE_BIAS);
 	BIND_ENUM_CONSTANT(PARAM_INTENSITY);
+	BIND_ENUM_CONSTANT(PARAM_SHADOW_FAR_CACHE_UPDATE_INTERVAL);
+	BIND_ENUM_CONSTANT(PARAM_SHADOW_FAR_CACHE_MIN_UPDATE_INTERVAL);
+	BIND_ENUM_CONSTANT(PARAM_SHADOW_FAR_CACHE_MARGIN);
+	BIND_ENUM_CONSTANT(PARAM_SHADOW_FAR_CACHE_ANGLE_THRESHOLD);
+	BIND_ENUM_CONSTANT(PARAM_SHADOW_FAR_CACHE_BIAS_SCALE);
+	BIND_ENUM_CONSTANT(PARAM_SHADOW_FAR_CACHE_UPDATE_SLICES);
+	BIND_ENUM_CONSTANT(PARAM_SHADOW_FAR_CACHE_NEAR_RESOLUTION_SCALE);
 	BIND_ENUM_CONSTANT(PARAM_MAX);
 
 	BIND_ENUM_CONSTANT(BAKE_DISABLED);
@@ -509,6 +516,14 @@ Light3D::Light3D(RSE::LightType p_type) {
 	set_param(PARAM_SHADOW_FADE_START, 1);
 	// For OmniLight3D and SpotLight3D, specified in Lumens.
 	set_param(PARAM_INTENSITY, 1000.0);
+	// Only used by DirectionalLight3D.
+	set_param(PARAM_SHADOW_FAR_CACHE_UPDATE_INTERVAL, 4.0);
+	set_param(PARAM_SHADOW_FAR_CACHE_MIN_UPDATE_INTERVAL, 0.5);
+	set_param(PARAM_SHADOW_FAR_CACHE_MARGIN, 0.25);
+	set_param(PARAM_SHADOW_FAR_CACHE_ANGLE_THRESHOLD, 0.5);
+	set_param(PARAM_SHADOW_FAR_CACHE_BIAS_SCALE, 1.0);
+	set_param(PARAM_SHADOW_FAR_CACHE_UPDATE_SLICES, 1.0);
+	set_param(PARAM_SHADOW_FAR_CACHE_NEAR_RESOLUTION_SCALE, 1.0);
 	set_temperature(6500.0); // Nearly white.
 	set_disable_scale(true);
 }
@@ -556,8 +571,40 @@ DirectionalLight3D::SkyMode DirectionalLight3D::get_sky_mode() const {
 	return sky_mode;
 }
 
+void DirectionalLight3D::set_far_cache_mode(FarCacheMode p_mode) {
+	far_cache_mode = p_mode;
+	RS::get_singleton()->light_directional_set_shadow_far_cache_mode(light, RSE::LightDirectionalShadowFarCacheMode(p_mode));
+	notify_property_list_changed();
+}
+
+DirectionalLight3D::FarCacheMode DirectionalLight3D::get_far_cache_mode() const {
+	return far_cache_mode;
+}
+
+void DirectionalLight3D::set_far_cache_caster_mask(uint32_t p_mask) {
+	far_cache_caster_mask = p_mask;
+	RS::get_singleton()->light_directional_set_shadow_far_cache_caster_mask(light, p_mask);
+}
+
+uint32_t DirectionalLight3D::get_far_cache_caster_mask() const {
+	return far_cache_caster_mask;
+}
+
+void DirectionalLight3D::request_far_cache_update() {
+	RS::get_singleton()->light_directional_request_shadow_far_cache_update(light);
+}
+
+uint64_t DirectionalLight3D::get_far_cache_update_count() const {
+	return RS::get_singleton()->light_directional_get_shadow_far_cache_update_count(light);
+}
+
 void DirectionalLight3D::_validate_property(PropertyInfo &p_property) const {
 	if (Engine::get_singleton()->is_editor_hint()) {
+		if ((shadow_mode == SHADOW_ORTHOGONAL || far_cache_mode == FAR_CACHE_DISABLED) && p_property.name.begins_with("directional_shadow_far_cache_") && p_property.name != "directional_shadow_far_cache_mode") {
+			// The far cache keeps the last cascade of the PSSM shadow modes.
+			p_property.usage = PROPERTY_USAGE_NO_EDITOR;
+		}
+
 		if (shadow_mode == SHADOW_ORTHOGONAL && (p_property.name == "directional_shadow_split_1" || p_property.name == "directional_shadow_blend_splits")) {
 			// Split 2 and split blending are only used with the PSSM 2 Splits and PSSM 4 Splits shadow modes.
 			p_property.usage = PROPERTY_USAGE_NO_EDITOR;
@@ -588,6 +635,13 @@ void DirectionalLight3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_sky_mode", "mode"), &DirectionalLight3D::set_sky_mode);
 	ClassDB::bind_method(D_METHOD("get_sky_mode"), &DirectionalLight3D::get_sky_mode);
 
+	ClassDB::bind_method(D_METHOD("set_far_cache_mode", "mode"), &DirectionalLight3D::set_far_cache_mode);
+	ClassDB::bind_method(D_METHOD("get_far_cache_mode"), &DirectionalLight3D::get_far_cache_mode);
+	ClassDB::bind_method(D_METHOD("set_far_cache_caster_mask", "mask"), &DirectionalLight3D::set_far_cache_caster_mask);
+	ClassDB::bind_method(D_METHOD("get_far_cache_caster_mask"), &DirectionalLight3D::get_far_cache_caster_mask);
+	ClassDB::bind_method(D_METHOD("request_far_cache_update"), &DirectionalLight3D::request_far_cache_update);
+	ClassDB::bind_method(D_METHOD("get_far_cache_update_count"), &DirectionalLight3D::get_far_cache_update_count);
+
 	ADD_GROUP("Directional Shadow", "directional_shadow_");
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "directional_shadow_mode", PROPERTY_HINT_ENUM, "Orthogonal (Fast),PSSM 2 Splits (Average),PSSM 4 Splits (Slow)"), "set_shadow_mode", "get_shadow_mode");
 	ADD_PROPERTYI(PropertyInfo(Variant::FLOAT, "directional_shadow_split_1", PROPERTY_HINT_RANGE, "0,1,0.001"), "set_param", "get_param", PARAM_SHADOW_SPLIT_1_OFFSET);
@@ -598,6 +652,18 @@ void DirectionalLight3D::_bind_methods() {
 	ADD_PROPERTYI(PropertyInfo(Variant::FLOAT, "directional_shadow_max_distance", PROPERTY_HINT_RANGE, "0,8192,0.1,or_greater,exp"), "set_param", "get_param", PARAM_SHADOW_MAX_DISTANCE);
 	ADD_PROPERTYI(PropertyInfo(Variant::FLOAT, "directional_shadow_pancake_size", PROPERTY_HINT_RANGE, "0,1024,0.1,or_greater,exp"), "set_param", "get_param", PARAM_SHADOW_PANCAKE_SIZE);
 
+	ADD_SUBGROUP("Far Cache", "directional_shadow_far_cache_");
+	ADD_PROPERTY(PropertyInfo(Variant::INT, "directional_shadow_far_cache_mode", PROPERTY_HINT_ENUM, "Disabled,Manual,Auto"), "set_far_cache_mode", "get_far_cache_mode");
+	ADD_PROPERTYI(PropertyInfo(Variant::FLOAT, "directional_shadow_far_cache_update_interval", PROPERTY_HINT_RANGE, "0,60,0.01,or_greater,suffix:s"), "set_param", "get_param", PARAM_SHADOW_FAR_CACHE_UPDATE_INTERVAL);
+	ADD_PROPERTYI(PropertyInfo(Variant::FLOAT, "directional_shadow_far_cache_min_update_interval", PROPERTY_HINT_RANGE, "0,60,0.01,or_greater,suffix:s"), "set_param", "get_param", PARAM_SHADOW_FAR_CACHE_MIN_UPDATE_INTERVAL);
+	ADD_PROPERTYI(PropertyInfo(Variant::FLOAT, "directional_shadow_far_cache_margin", PROPERTY_HINT_RANGE, "0,2,0.01,or_greater"), "set_param", "get_param", PARAM_SHADOW_FAR_CACHE_MARGIN);
+	ADD_PROPERTYI(PropertyInfo(Variant::FLOAT, "directional_shadow_far_cache_light_angle_threshold", PROPERTY_HINT_RANGE, "0,10,0.01,or_greater,degrees"), "set_param", "get_param", PARAM_SHADOW_FAR_CACHE_ANGLE_THRESHOLD);
+	ADD_PROPERTY(PropertyInfo(Variant::INT, "directional_shadow_far_cache_caster_mask", PROPERTY_HINT_LAYERS_3D_RENDER), "set_far_cache_caster_mask", "get_far_cache_caster_mask");
+	ADD_PROPERTYI(PropertyInfo(Variant::FLOAT, "directional_shadow_far_cache_bias_scale", PROPERTY_HINT_RANGE, "0,4,0.01,or_greater"), "set_param", "get_param", PARAM_SHADOW_FAR_CACHE_BIAS_SCALE);
+	ADD_PROPERTYI(PropertyInfo(Variant::FLOAT, "directional_shadow_far_cache_update_slices", PROPERTY_HINT_RANGE, "1,64,1"), "set_param", "get_param", PARAM_SHADOW_FAR_CACHE_UPDATE_SLICES);
+	ADD_PROPERTYI(PropertyInfo(Variant::FLOAT, "directional_shadow_far_cache_near_resolution_scale", PROPERTY_HINT_RANGE, "0.25,1,0.01"), "set_param", "get_param", PARAM_SHADOW_FAR_CACHE_NEAR_RESOLUTION_SCALE);
+	ADD_GROUP("", "");
+
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "sky_mode", PROPERTY_HINT_ENUM, "Light and Sky,Light Only,Sky Only"), "set_sky_mode", "get_sky_mode");
 
 	BIND_ENUM_CONSTANT(SHADOW_ORTHOGONAL);
@@ -607,6 +673,10 @@ void DirectionalLight3D::_bind_methods() {
 	BIND_ENUM_CONSTANT(SKY_MODE_LIGHT_AND_SKY);
 	BIND_ENUM_CONSTANT(SKY_MODE_LIGHT_ONLY);
 	BIND_ENUM_CONSTANT(SKY_MODE_SKY_ONLY);
+
+	BIND_ENUM_CONSTANT(FAR_CACHE_DISABLED);
+	BIND_ENUM_CONSTANT(FAR_CACHE_MANUAL);
+	BIND_ENUM_CONSTANT(FAR_CACHE_AUTO);
 }
 
 DirectionalLight3D::DirectionalLight3D() :

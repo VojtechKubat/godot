@@ -2537,6 +2537,11 @@ void RenderingServer::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("light_directional_set_blend_splits", "light", "enable"), &RenderingServer::light_directional_set_blend_splits);
 	ClassDB::bind_method(D_METHOD("light_directional_set_sky_mode", "light", "mode"), &RenderingServer::light_directional_set_sky_mode);
 
+	ClassDB::bind_method(D_METHOD("light_directional_set_shadow_far_cache_mode", "light", "mode"), &RenderingServer::light_directional_set_shadow_far_cache_mode);
+	ClassDB::bind_method(D_METHOD("light_directional_set_shadow_far_cache_caster_mask", "light", "mask"), &RenderingServer::light_directional_set_shadow_far_cache_caster_mask);
+	ClassDB::bind_method(D_METHOD("light_directional_request_shadow_far_cache_update", "light"), &RenderingServer::light_directional_request_shadow_far_cache_update);
+	ClassDB::bind_method(D_METHOD("light_directional_get_shadow_far_cache_update_count", "light"), &RenderingServer::light_directional_get_shadow_far_cache_update_count);
+
 	ClassDB::bind_method(D_METHOD("light_area_set_size", "light", "size"), &RenderingServer::light_area_set_size);
 	ClassDB::bind_method(D_METHOD("light_area_set_normalize_energy", "light", "enable"), &RenderingServer::light_area_set_normalize_energy);
 
@@ -2576,6 +2581,13 @@ void RenderingServer::_bind_methods() {
 	BIND_ENUM_CONSTANT(RSE::LIGHT_PARAM_SHADOW_BLUR);
 	BIND_ENUM_CONSTANT(RSE::LIGHT_PARAM_TRANSMITTANCE_BIAS);
 	BIND_ENUM_CONSTANT(RSE::LIGHT_PARAM_INTENSITY);
+	BIND_ENUM_CONSTANT(RSE::LIGHT_PARAM_SHADOW_FAR_CACHE_UPDATE_INTERVAL);
+	BIND_ENUM_CONSTANT(RSE::LIGHT_PARAM_SHADOW_FAR_CACHE_MIN_UPDATE_INTERVAL);
+	BIND_ENUM_CONSTANT(RSE::LIGHT_PARAM_SHADOW_FAR_CACHE_MARGIN);
+	BIND_ENUM_CONSTANT(RSE::LIGHT_PARAM_SHADOW_FAR_CACHE_ANGLE_THRESHOLD);
+	BIND_ENUM_CONSTANT(RSE::LIGHT_PARAM_SHADOW_FAR_CACHE_BIAS_SCALE);
+	BIND_ENUM_CONSTANT(RSE::LIGHT_PARAM_SHADOW_FAR_CACHE_UPDATE_SLICES);
+	BIND_ENUM_CONSTANT(RSE::LIGHT_PARAM_SHADOW_FAR_CACHE_NEAR_RESOLUTION_SCALE);
 	BIND_ENUM_CONSTANT(RSE::LIGHT_PARAM_MAX);
 
 	BIND_ENUM_CONSTANT(RSE::LIGHT_BAKE_DISABLED);
@@ -2588,6 +2600,10 @@ void RenderingServer::_bind_methods() {
 	BIND_ENUM_CONSTANT(RSE::LIGHT_DIRECTIONAL_SHADOW_ORTHOGONAL);
 	BIND_ENUM_CONSTANT(RSE::LIGHT_DIRECTIONAL_SHADOW_PARALLEL_2_SPLITS);
 	BIND_ENUM_CONSTANT(RSE::LIGHT_DIRECTIONAL_SHADOW_PARALLEL_4_SPLITS);
+
+	BIND_ENUM_CONSTANT(RSE::LIGHT_DIRECTIONAL_SHADOW_FAR_CACHE_DISABLED);
+	BIND_ENUM_CONSTANT(RSE::LIGHT_DIRECTIONAL_SHADOW_FAR_CACHE_MANUAL);
+	BIND_ENUM_CONSTANT(RSE::LIGHT_DIRECTIONAL_SHADOW_FAR_CACHE_AUTO);
 
 	BIND_ENUM_CONSTANT(RSE::LIGHT_DIRECTIONAL_SKY_MODE_LIGHT_AND_SKY);
 	BIND_ENUM_CONSTANT(RSE::LIGHT_DIRECTIONAL_SKY_MODE_LIGHT_ONLY);

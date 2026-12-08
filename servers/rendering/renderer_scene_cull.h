@@ -705,6 +705,49 @@ public:
 		uint32_t max_sdfgi_cascade = 2;
 		uint32_t cull_mask = 0xFFFFFFFF;
 
+		// Far shadow cache of a directional light: the farthest PSSM cascade is
+		// fitted around the camera position (so that rotating the camera does not
+		// change it), rendered once and then kept in the directional shadow atlas.
+		// The frozen cascade is sent to the light storage unchanged every frame;
+		// it is fitted and rendered again only when `_light_instance_setup_directional_shadow_far_cache()`
+		// finds a reason to.
+		struct DirectionalShadowFarCache {
+			bool valid = false;
+			bool dirty = false; // A shadow caster inside the kept area changed (AUTO mode).
+
+			// Frozen cascade.
+			Projection projection;
+			Transform3D transform;
+			real_t zfar = 0.0;
+			real_t shadow_texel_size = 0.0;
+			real_t bias_scale = 0.0;
+			Vector2 uv_scale;
+			real_t z_max = 0.0; // Depth of the near plane along `z_vec`.
+			Vector3 z_vec; // Direction towards the light at the time of the update.
+
+			// Kept area: everything within `coverage_radius` of `center`.
+			Vector3 center;
+			real_t coverage_radius = 0.0;
+			// Kept volume in light space, for testing changed casters.
+			Vector3 x_vec;
+			Vector3 y_vec;
+			real_t x_min = 0.0, x_max = 0.0;
+			real_t y_min = 0.0, y_max = 0.0;
+			real_t z_min = 0.0;
+
+			// What the cascade was rendered with; a change means an immediate update.
+			int cascade = -1;
+			int shadow_count = 0;
+			int shadow_index = 0;
+			real_t texture_size = 0.0;
+			real_t pancake_size = 0.0;
+			real_t soft_shadow_angle = 0.0;
+			uint32_t caster_mask = 0;
+
+			uint64_t request_version = 0;
+			uint64_t last_update_msec = 0;
+		} directional_shadow_far_cache;
+
 	private:
 		// Instead of a single dirty flag, we maintain a count
 		// so that we can detect lights that are being made dirty
@@ -1079,7 +1122,8 @@ public:
 	_FORCE_INLINE_ void _update_instance_lightmap_captures(Instance *p_instance) const;
 	void _unpair_instance(Instance *p_instance);
 
-	void _light_instance_setup_directional_shadow(int p_shadow_index, Instance *p_instance, const Transform3D p_cam_transform, const Projection &p_cam_projection, bool p_cam_orthogonal, bool p_cam_vaspect);
+	void _light_instance_setup_directional_shadow(int p_shadow_index, int p_shadow_count, Instance *p_instance, const Transform3D p_cam_transform, const Projection &p_cam_projection, bool p_cam_orthogonal, bool p_cam_vaspect);
+	void _light_instance_setup_directional_shadow_far_cache(int p_shadow_index, int p_shadow_count, int p_cascade, Instance *p_instance, const Transform3D &p_light_transform, const Vector3 &p_cam_origin, const Vector3 *p_endpoints, real_t p_split, real_t p_max_distance, real_t p_texture_size, real_t p_pancake_size);
 
 	_FORCE_INLINE_ bool _light_instance_update_shadow(Instance *p_instance, const Transform3D p_cam_transform, const Projection &p_cam_projection, bool p_cam_orthogonal, bool p_cam_vaspect, RID p_shadow_atlas, Scenario *p_scenario, float p_screen_mesh_lod_threshold, uint32_t p_visible_layers = 0xFFFFFF);
 
@@ -1101,6 +1145,11 @@ public:
 				real_t bias_scale;
 				real_t range_begin;
 				Vector2 uv_scale;
+
+				// Far shadow cache (see `InstanceLightData::DirectionalShadowFarCache`).
+				uint32_t caster_mask = 0xFFFFFFFF;
+				bool skip = false; // Kept from an earlier frame: neither culled nor rendered.
+				bool camera_independent = false; // Casters are not limited to those affecting the current view.
 
 			} cascades[RendererSceneRender::MAX_DIRECTIONAL_LIGHT_CASCADES]; //max 4 cascades
 			uint32_t cascade_count;

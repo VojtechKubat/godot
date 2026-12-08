@@ -261,6 +261,14 @@ enum LightParam {
 	LIGHT_PARAM_SHADOW_BLUR,
 	LIGHT_PARAM_TRANSMITTANCE_BIAS,
 	LIGHT_PARAM_INTENSITY,
+	// Far shadow cache (directional lights), see `LightDirectionalShadowFarCacheMode`.
+	LIGHT_PARAM_SHADOW_FAR_CACHE_UPDATE_INTERVAL, // Seconds.
+	LIGHT_PARAM_SHADOW_FAR_CACHE_MIN_UPDATE_INTERVAL, // Seconds.
+	LIGHT_PARAM_SHADOW_FAR_CACHE_MARGIN, // Fraction of the shadow max distance.
+	LIGHT_PARAM_SHADOW_FAR_CACHE_ANGLE_THRESHOLD, // Degrees.
+	LIGHT_PARAM_SHADOW_FAR_CACHE_BIAS_SCALE,
+	LIGHT_PARAM_SHADOW_FAR_CACHE_UPDATE_SLICES,
+	LIGHT_PARAM_SHADOW_FAR_CACHE_NEAR_RESOLUTION_SCALE,
 	LIGHT_PARAM_MAX,
 };
 
@@ -279,6 +287,14 @@ enum LightDirectionalShadowMode {
 	LIGHT_DIRECTIONAL_SHADOW_ORTHOGONAL,
 	LIGHT_DIRECTIONAL_SHADOW_PARALLEL_2_SPLITS,
 	LIGHT_DIRECTIONAL_SHADOW_PARALLEL_4_SPLITS,
+};
+
+// The farthest cascade of a PSSM directional shadow can be kept between frames
+// and redrawn only now and then (see `RendererSceneCull::DirectionalShadowFarCache`).
+enum LightDirectionalShadowFarCacheMode {
+	LIGHT_DIRECTIONAL_SHADOW_FAR_CACHE_DISABLED,
+	LIGHT_DIRECTIONAL_SHADOW_FAR_CACHE_MANUAL, // Timer, camera, light direction and explicit requests.
+	LIGHT_DIRECTIONAL_SHADOW_FAR_CACHE_AUTO, // Also when a shadow caster inside the cached area changes.
 };
 
 enum LightDirectionalSkyMode {
