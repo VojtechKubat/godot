@@ -1735,6 +1735,13 @@ void RendererSceneCull::_update_instance(Instance *p_instance) const {
 
 	AABB new_aabb;
 	new_aabb = instance_xform->xform(p_instance->aabb);
+
+	if (((1 << p_instance->base_type) & RSE::INSTANCE_GEOMETRY_MASK) && p_instance->visible && static_cast<InstanceGeometryData *>(p_instance->base_data)->can_cast_shadows) {
+		// Far shadow cache: a caster which appeared, moved or changed, where it was and where it is now.
+		_directional_shadow_far_cache_caster_changed(p_instance, p_instance->transformed_aabb);
+		_directional_shadow_far_cache_caster_changed(p_instance, new_aabb);
+	}
+
 	p_instance->transformed_aabb = new_aabb;
 
 	if ((1 << p_instance->base_type) & RSE::INSTANCE_GEOMETRY_MASK) {
@@ -1959,6 +1966,10 @@ void RendererSceneCull::_unpair_instance(Instance *p_instance) {
 	}
 
 	if ((1 << p_instance->base_type) & RSE::INSTANCE_GEOMETRY_MASK) {
+		if (static_cast<InstanceGeometryData *>(p_instance->base_data)->can_cast_shadows) {
+			// Far shadow cache: a caster was hidden or removed.
+			_directional_shadow_far_cache_caster_changed(p_instance, p_instance->transformed_aabb);
+		}
 		p_instance->scenario->indexers[Scenario::INDEXER_GEOMETRY].remove(p_instance->indexer_id);
 	} else {
 		p_instance->scenario->indexers[Scenario::INDEXER_VOLUMES].remove(p_instance->indexer_id);
@@ -2176,6 +2187,38 @@ void RendererSceneCull::_update_instance_lightmap_captures(Instance *p_instance)
 	geom->geometry_instance->set_lightmap_capture(p_instance->lightmap_sh.ptr());
 }
 
+void RendererSceneCull::_directional_shadow_far_cache_caster_changed(const Instance *p_instance, const AABB &p_aabb) const {
+	const Scenario *scenario = p_instance->scenario;
+	if (!scenario) {
+		return;
+	}
+
+	for (const Instance *E : scenario->directional_lights) {
+		InstanceLightData *light = static_cast<InstanceLightData *>(E->base_data);
+		InstanceLightData::DirectionalShadowFarCache &fc = light->directional_shadow_far_cache;
+		if (!fc.valid || !fc.auto_invalidate || fc.dirty || !(p_instance->layer_mask & fc.caster_mask)) {
+			continue;
+		}
+
+		// Does it reach into the kept volume? Casters closer to the light than its near plane count as well.
+		real_t range_min, range_max;
+		p_aabb.project_range_in_plane(Plane(fc.x_vec, 0), range_min, range_max);
+		if (range_max < fc.x_min || range_min > fc.x_max) {
+			continue;
+		}
+		p_aabb.project_range_in_plane(Plane(fc.y_vec, 0), range_min, range_max);
+		if (range_max < fc.y_min || range_min > fc.y_max) {
+			continue;
+		}
+		p_aabb.project_range_in_plane(Plane(fc.z_vec, 0), range_min, range_max);
+		if (range_max < fc.z_min) {
+			continue;
+		}
+
+		fc.dirty = true;
+	}
+}
+
 void RendererSceneCull::_light_instance_setup_directional_shadow_far_cache(int p_shadow_index, int p_shadow_count, int p_cascade, Instance *p_instance, const Transform3D &p_light_transform, const Vector3 &p_cam_origin, const Vector3 *p_endpoints, real_t p_split, real_t p_max_distance, real_t p_texture_size, real_t p_pancake_size) {
 	// Rounding slack for comparing radii, far below one texel of the kept cascade.
 	const real_t tolerance = 1.0001;
@@ -2206,6 +2249,8 @@ void RendererSceneCull::_light_instance_setup_directional_shadow_far_cache(int p
 	const uint32_t caster_mask = RSG::light_storage->light_get_shadow_caster_mask(base) & RSG::light_storage->light_directional_get_shadow_far_cache_caster_mask(base);
 	const uint64_t request_version = RSG::light_storage->light_directional_get_shadow_far_cache_request_version(base);
 	const uint64_t now_msec = OS::get_singleton()->get_ticks_msec();
+
+	fc.auto_invalidate = RSG::light_storage->light_directional_get_shadow_far_cache_mode(base) == RSE::LIGHT_DIRECTIONAL_SHADOW_FAR_CACHE_AUTO;
 
 	bool update = false;
 	if (!fc.valid || !RSG::light_storage->light_instance_is_directional_shadow_far_cache_intact(light->instance, p_cascade)) {
@@ -2361,8 +2406,6 @@ void RendererSceneCull::_light_instance_setup_directional_shadow(int p_shadow_in
 
 	distances[splits] = max_distance;
 
-	real_t texture_size = RSG::light_storage->get_directional_light_shadow_size(light->instance);
-
 	bool overlap = RSG::light_storage->light_directional_get_blend_splits(p_instance->base);
 
 	cull.shadow_count = p_shadow_index + 1;
@@ -2385,6 +2428,9 @@ void RendererSceneCull::_light_instance_setup_directional_shadow(int p_shadow_in
 		cull.shadows[p_shadow_index].cascades[i].caster_mask = cull.shadows[p_shadow_index].caster_mask;
 		cull.shadows[p_shadow_index].cascades[i].skip = false;
 		cull.shadows[p_shadow_index].cascades[i].camera_independent = false;
+
+		// The same for all cascades unless those next to a kept one use a reduced resolution.
+		const real_t texture_size = RSG::light_storage->get_directional_light_shadow_pass_size(light->instance, i);
 
 		// setup a camera matrix for that range!
 		Projection camera_matrix;
@@ -4518,6 +4564,9 @@ void RendererSceneCull::_update_dirty_instance(Instance *p_instance) const {
 				for (const Instance *E : geom->lights) {
 					InstanceLightData *light = static_cast<InstanceLightData *>(E->base_data);
 					light->make_shadow_dirty();
+				}
+				if (p_instance->visible) {
+					_directional_shadow_far_cache_caster_changed(p_instance, p_instance->transformed_aabb);
 				}
 
 				geom->can_cast_shadows = can_cast_shadows;

@@ -716,7 +716,8 @@ public:
 		// finds a reason to.
 		struct DirectionalShadowFarCache {
 			bool valid = false;
-			bool dirty = false; // A shadow caster inside the kept area changed (AUTO mode).
+			bool auto_invalidate = false; // AUTO mode: changed shadow casters set `dirty`.
+			bool dirty = false; // A shadow caster inside the kept volume changed.
 
 			// Frozen cascade.
 			Projection projection;
@@ -1127,6 +1128,7 @@ public:
 
 	void _light_instance_setup_directional_shadow(int p_shadow_index, int p_shadow_count, Instance *p_instance, const Transform3D p_cam_transform, const Projection &p_cam_projection, bool p_cam_orthogonal, bool p_cam_vaspect);
 	void _light_instance_setup_directional_shadow_far_cache(int p_shadow_index, int p_shadow_count, int p_cascade, Instance *p_instance, const Transform3D &p_light_transform, const Vector3 &p_cam_origin, const Vector3 *p_endpoints, real_t p_split, real_t p_max_distance, real_t p_texture_size, real_t p_pancake_size);
+	void _directional_shadow_far_cache_caster_changed(const Instance *p_instance, const AABB &p_aabb) const;
 
 	_FORCE_INLINE_ bool _light_instance_update_shadow(Instance *p_instance, const Transform3D p_cam_transform, const Projection &p_cam_projection, bool p_cam_orthogonal, bool p_cam_vaspect, RID p_shadow_atlas, Scenario *p_scenario, float p_screen_mesh_lod_threshold, uint32_t p_visible_layers = 0xFFFFFF);
 
