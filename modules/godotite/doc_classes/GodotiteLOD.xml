@@ -1,0 +1,327 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<class name="GodotiteLOD" inherits="Node3D" api_type="core" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="../../../doc/class.xsd">
+	<brief_description>
+		Draws a large mesh at the detail the screen needs, from a [GodotiteDAG].
+	</brief_description>
+	<description>
+		A GodotiteLOD draws a mesh that has been built into clusters: small pieces at full detail, and coarser versions of them up to a single root. Every frame it chooses, from the camera, the coarsest clusters whose error stays under the error threshold on screen, so nearby parts are drawn at full detail and distant ones with far fewer triangles. Neighbouring clusters always meet exactly, whatever detail each is drawn at, so no cracks open.
+		[br][br]
+		[b]Making one:[/b] build a [GodotiteDAG] with a [GodotiteBuilder] and press Regenerate, or import a mesh with Build Lod ticked in the Import dock. Either makes this node and its [member dag]. This is the only Godotite node a game needs.
+		[br][br]
+		[b]Quality:[/b] the error threshold is the largest error, in pixels, a drawn cluster may show. It is set for the whole project in Project Settings (Godotite > LOD > Error Threshold, the [code]godotite/lod/error_threshold[/code] setting), and at runtime with [method set_global_error_threshold], for example from a graphics setting. A node's own [member error_threshold] overrides it; leave it at 0 to follow the project.
+		[br][br]
+		[b]At runtime[/b] clusters are drawn as RenderingServer instances rather than scene nodes, so a cluster costs no node. The selection is updated from the last frame's ([member incremental_selection]), so its cost follows what changed. [member draw_call_budget] can cap draw calls. In the editor, [member editor_preview] makes the viewport show the detail the game would.
+		[br][br]
+		Materials come from the source mesh ([member materials]); [member material] overrides them, for example with a debug material from [method create_cluster_debug_material]. The Debug group and its buttons show what is drawn, check the hierarchy ([method validate_dag]) and measure the error actually seen ([method measure_error]). The node draws only: it has no collision.
+		[br][br]
+		Ported from Godotite by Matt Heinzen (MIT License), see https://github.com/Arkaein/godotite.
+	</description>
+	<tutorials>
+	</tutorials>
+	<methods>
+		<method name="apply_cluster_colors">
+			<return type="void" />
+			<description>
+				Brings the debug colour material up to date: [member color_mode], [member color_saturation] and [member color_value], and the DAG's levels and errors. Called when they change.
+			</description>
+		</method>
+		<method name="apply_debug_view">
+			<return type="void" />
+			<description>
+				Shows the clusters that [member debug_view] picks and prints a one-line summary from [method debug_view_summary]. This is what the Apply Debug View button does: changing the debug settings has no effect until it is called. If there is an active camera, [member debug_view_point] is first moved to the camera's position.
+			</description>
+		</method>
+		<method name="apply_material">
+			<return type="void" />
+			<description>
+				Gives every cluster its material: [member material] if it is set, otherwise the entry of [member materials] that its surface's source material index names. Called when either property is set; call it after changing a material inside [member materials].
+			</description>
+		</method>
+		<method name="clear_rendering">
+			<return type="void" />
+			<description>
+				Lets go of the drawn DAG: frees its server instances. The builder calls it before it publishes a new DAG to this node.
+			</description>
+		</method>
+		<method name="cluster_is_renderable" qualifiers="const">
+			<return type="bool" />
+			<param index="0" name="index" type="int" />
+			<description>
+				Returns [code]true[/code] if there is something to draw cluster [param index] with. A cluster can have geometry ([method cluster_mesh]) and still not be renderable, for example when no server instance was created for it.
+			</description>
+		</method>
+		<method name="cluster_mesh" qualifiers="const">
+			<return type="Mesh" />
+			<param index="0" name="index" type="int" />
+			<description>
+				Returns the mesh drawn for cluster [param index], whichever way clusters are drawn. The mesh is read from [member dag].
+			</description>
+		</method>
+		<method name="create_cluster_debug_material" qualifiers="static">
+			<return type="ShaderMaterial" />
+			<description>
+				Returns a new [ShaderMaterial] with the cluster colour shader, which tints clusters by [member color_mode]. It replaces the addon's [code]tools/cluster_debug.tres[/code], since a module has no [code]res://[/code] files. Assign it to [member material] to see the clusters.
+			</description>
+		</method>
+		<method name="create_graybox_checker_material" qualifiers="static">
+			<return type="ShaderMaterial" />
+			<description>
+				Returns a new [ShaderMaterial] with the graybox checker shader, which shows texture stretching. It replaces the addon's [code]graybox_checker.tres[/code].
+			</description>
+		</method>
+		<method name="debug_view_summary" qualifiers="const">
+			<return type="String" />
+			<description>
+				Returns what is drawn, as one line: the number of clusters and triangles drawn, and whether it is a valid cut, meaning every part of the mesh is drawn exactly once. A cut is valid when every path from the root to a leaf crosses exactly one drawn cluster.
+			</description>
+		</method>
+		<method name="effective_error_threshold" qualifiers="const">
+			<return type="float" />
+			<description>
+				Returns the error threshold this node selects with: [member error_threshold] if it is above 0, otherwise the global threshold from [method get_global_error_threshold].
+			</description>
+		</method>
+		<method name="full_detail_triangles">
+			<return type="int" />
+			<description>
+				Returns the triangle count if every leaf were drawn, which is the source mesh. The value is cached on the first call.
+			</description>
+		</method>
+		<method name="get_active_camera" qualifiers="const">
+			<return type="Camera3D" />
+			<description>
+				Returns the camera clusters are chosen from: the editor's viewport camera in the editor, the active camera at runtime. Returns [code]null[/code] if there is none.
+			</description>
+		</method>
+		<method name="get_global_error_threshold" qualifiers="static">
+			<return type="float" />
+			<description>
+				Returns the error threshold every node without its own uses: the value given to [method set_global_error_threshold], or else the project setting [code]godotite/lod/error_threshold[/code], which is 2 if it is not set.
+			</description>
+		</method>
+		<method name="is_dag_missing" qualifiers="const">
+			<return type="bool" />
+			<description>
+				Returns [code]true[/code] if [member dag_file] names a file that does not exist.
+			</description>
+		</method>
+		<method name="is_drawn" qualifiers="const">
+			<return type="bool" />
+			<param index="0" name="index" type="int" />
+			<description>
+				Returns [code]true[/code] if cluster [param index] is drawn by the current cut.
+			</description>
+		</method>
+		<method name="is_drawn_state_ready" qualifiers="const">
+			<return type="bool" />
+			<description>
+				Returns [code]true[/code] if the node is bound to its DAG, so a cut can be selected. Check it first when driving the node from outside the scene tree's lifecycle.
+			</description>
+		</method>
+		<method name="is_tool_running" qualifiers="const">
+			<return type="bool" />
+			<description>
+				Returns [code]true[/code] while [method validate_dag] or [method measure_error] is running. They take several frames: the editor preview does not change the cut during them, and a second one does not start. Poll this until it returns [code]false[/code] before reading their output.
+			</description>
+		</method>
+		<method name="measure_error">
+			<return type="void" />
+			<description>
+				Sweeps the error threshold from the active camera (or from [member debug_view_point] with no camera) and prints, for each threshold, the measured screen error, triangles and draw calls. It measures at most 20,000 full-detail vertices, evenly spaced. This is what the Measure Error button does. It runs over several frames, one threshold per frame, with a progress line before each, so the editor keeps drawing. It restores the threshold afterwards, but leaves a cut selected. Use [method is_tool_running] to see when it has finished.
+			</description>
+		</method>
+		<method name="missing_dag_message" qualifiers="const">
+			<return type="String" />
+			<description>
+				Returns the warning for a [member dag_file] that names a missing file: it asks for Regenerate on the [GodotiteBuilder] that makes the file, or for the Rebuild Missing DAGs tool.
+			</description>
+		</method>
+		<method name="projected_error" qualifiers="const">
+			<return type="float" />
+			<param index="0" name="index" type="int" />
+			<param index="1" name="view_point" type="Vector3" />
+			<description>
+				Returns how wrong cluster [param index] looks from [param view_point], before scaling to pixels: its error divided by its distance. [param view_point] is in this node's local space. The distance is a lower bound, so the estimate is conservative.
+			</description>
+		</method>
+		<method name="projected_parent_error" qualifiers="const">
+			<return type="float" />
+			<param index="0" name="index" type="int" />
+			<param index="1" name="view_point" type="Vector3" />
+			<description>
+				Returns the projected error of the coarser cluster that would replace cluster [param index], calculated as in [method projected_error]. [param view_point] is in this node's local space.
+			</description>
+		</method>
+		<method name="refresh_rendering">
+			<return type="void" />
+			<description>
+				Binds to [member dag] and starts drawing it. Called when the node enters the tree, and after assigning a DAG to a node already in the tree. Safe to call repeatedly. Warns if the DAG cannot be drawn. In the editor it also selects a cut at once, so the viewport shows something.
+			</description>
+		</method>
+		<method name="resolve_dag_reference" qualifiers="static">
+			<return type="String" />
+			<param index="0" name="file" type="String" />
+			<param index="1" name="fallback_path" type="String" />
+			<description>
+				Returns the path that the [member dag_file] value [param file] refers to: the path of its UID, or [param fallback_path] if the UID is unknown. A plain path is returned unchanged. Tools that read saved scenes without loading them use this.
+			</description>
+		</method>
+		<method name="resolved_dag_path" qualifiers="const">
+			<return type="String" />
+			<description>
+				Returns the path [member dag_file] refers to, as [method resolve_dag_reference] gives it. Empty when there is no file reference.
+			</description>
+		</method>
+		<method name="screen_error_scale" qualifiers="const">
+			<return type="float" />
+			<param index="0" name="camera" type="Camera3D" />
+			<description>
+				Returns the pixels of screen error per unit of projected error for [param camera]: the viewport height divided by twice the tangent of half the camera's field of view. Pass it as the error scale of the selection methods, such as [method select_cut].
+			</description>
+		</method>
+		<method name="select_cut">
+			<return type="void" />
+			<param index="0" name="view_point" type="Vector3" />
+			<param index="1" name="error_scale" type="float" default="1.0" />
+			<description>
+				Chooses the clusters to draw from [param view_point] (in world space), starting from scratch: it descends from the root and stops at each cluster that is accurate enough. [param error_scale] turns projected error into pixels; see [method screen_error_scale]. Its cost follows the size of the cut, not of the mesh. This is the reference selection that the other two must agree with.
+			</description>
+		</method>
+		<method name="select_cut_flat">
+			<return type="void" />
+			<param index="0" name="view_point" type="Vector3" />
+			<param index="1" name="error_scale" type="float" default="1.0" />
+			<description>
+				Like [method select_cut], but tests every cluster on its own: it draws a cluster when it is accurate enough and its parent is not. This is slow. It exists to check the other selectors, which must agree with it, and [method validate_dag] uses it for that.
+			</description>
+		</method>
+		<method name="select_cut_for_camera">
+			<return type="void" />
+			<param index="0" name="camera" type="Camera3D" />
+			<description>
+				Chooses the clusters to draw from [param camera], in pixels of screen error, with [member draw_call_budget] applied. This is what Auto Update does each frame. It uses [method select_cut_incremental] when [member incremental_selection] is on, and [method select_cut] otherwise.
+			</description>
+		</method>
+		<method name="select_cut_incremental">
+			<return type="void" />
+			<param index="0" name="view_point" type="Vector3" />
+			<param index="1" name="error_scale" type="float" default="1.0" />
+			<description>
+				Like [method select_cut], but updates the last cut instead of starting again: it refines clusters that have become too coarse and merges groups that have become fine enough. It gives the same cut, and its cost follows what changed rather than what is drawn. This is what runs every frame when [member incremental_selection] is on.
+			</description>
+		</method>
+		<method name="set_global_error_threshold" qualifiers="static">
+			<return type="void" />
+			<param index="0" name="value" type="float" />
+			<description>
+				Sets the error threshold every node without its own uses, for this run only: the project setting is left alone. It takes effect on the next selection. This is the one call a graphics-quality setting needs. See [member error_threshold] for what the value means.
+			</description>
+		</method>
+		<method name="validate_dag">
+			<return type="void" />
+			<description>
+				Checks the DAG and prints a report ending in PASS or FAIL. The checks cover the structure of the hierarchy, that error never decreases towards the root, that every cut covers the mesh exactly once, that the selectors agree, and that no cut leaves a crack. This is what the Validate DAG button does. It runs over several frames, one check per frame, with a progress line before each. Use [method is_tool_running] to see when it has finished.
+			</description>
+		</method>
+	</methods>
+	<members>
+		<member name="apply_debug_view_action" type="Callable" setter="" getter="get_apply_debug_view_action" default="Callable()">
+			The Apply Debug View inspector button, as a [Callable]. It calls [method apply_debug_view]. Read-only.
+		</member>
+		<member name="auto_update" type="bool" setter="set_auto_update" getter="is_auto_update" default="true">
+			If [code]true[/code], chooses which clusters to draw every frame, from the active camera. Runtime only; in the editor see [member editor_preview].
+		</member>
+		<member name="color_mode" type="int" setter="set_color_mode" getter="get_color_mode" enum="GodotiteLOD.ColorMode" default="1">
+			How the debug colour material tints the clusters: [constant COLOR_MODE_NONE], [constant COLOR_MODE_CLUSTER], [constant COLOR_MODE_LEVEL] or [constant COLOR_MODE_ERROR]. Applied to the debug colour material as soon as it changes; see [method create_cluster_debug_material].
+		</member>
+		<member name="color_saturation" type="float" setter="set_color_saturation" getter="get_color_saturation" default="0.45">
+			Saturation of the debug tints. Applied with [member color_mode].
+		</member>
+		<member name="color_value" type="float" setter="set_color_value" getter="get_color_value" default="1.0">
+			Brightness of the debug tints. Applied with [member color_mode].
+		</member>
+		<member name="dag" type="GodotiteDAG" setter="set_dag" getter="get_dag">
+			The built cluster hierarchy, meshes included. Set by the builder or the import pipeline. A DAG saved in its own file is loaded through [member dag_file] and saved only as that reference; one kept inside the scene, as an import keeps it, is saved with the scene.
+		</member>
+		<member name="dag_file" type="String" setter="set_dag_file" getter="get_dag_file" default="&quot;&quot;">
+			The file this node's DAG is loaded from, as a UID or a path. Set by the builder. The scene saves this reference rather than the DAG, so a missing file leaves the node empty with a warning, and the scene still opens. Empty for a DAG kept inside the scene. See [method missing_dag_message].
+		</member>
+		<member name="dag_file_path" type="String" setter="set_dag_file_path" getter="get_dag_file_path" default="&quot;&quot;">
+			Where [member dag_file] was last found. It is the fallback when its UID is unknown, as on a fresh clone where the file has not been built yet, and where a rebuild writes it. It is stored with the scene but not shown in the inspector.
+		</member>
+		<member name="debug_level" type="int" setter="set_debug_level" getter="get_debug_level" default="0">
+			The level that the [constant DEBUG_VIEW_LEVEL] debug view shows. 0 is the most detailed.
+		</member>
+		<member name="debug_view" type="int" setter="set_debug_view" getter="get_debug_view" enum="GodotiteLOD.DebugView" default="0">
+			Which clusters [method apply_debug_view] shows: [constant DEBUG_VIEW_CUT], [constant DEBUG_VIEW_LEVEL] or [constant DEBUG_VIEW_ALL].
+		</member>
+		<member name="debug_view_point" type="Vector3" setter="set_debug_view_point" getter="get_debug_view_point" default="Vector3(0, 0, 0)">
+			The point that the [constant DEBUG_VIEW_CUT] debug view chooses from. It is set from the camera's position when Apply Debug View is pressed.
+		</member>
+		<member name="draw_call_budget" type="int" setter="set_draw_call_budget" getter="get_draw_call_budget" default="0">
+			The most draw calls a frame may take, or 0 for no limit. While the cut is over it, the error threshold is raised a little each frame until the frame fits. If the budget cannot be met even at the coarsest threshold, a warning is printed once.
+		</member>
+		<member name="drawn_clusters" type="int" setter="" getter="get_drawn_clusters">
+			The number of clusters drawn by the last selection.
+		</member>
+		<member name="drawn_surfaces" type="int" setter="" getter="get_drawn_surfaces">
+			The actual draw-call count for the cut. A cluster has one surface per material it contains, so surfaces exceed clusters wherever clustering straddles a material border.
+		</member>
+		<member name="drawn_triangles" type="int" setter="" getter="get_drawn_triangles">
+			The number of triangles drawn by the last selection.
+		</member>
+		<member name="editor_preview" type="bool" setter="set_editor_preview" getter="is_editor_preview" default="true">
+			In the editor, chooses clusters from the viewport's camera as it moves, so the viewport shows the detail the game would. It updates at most 15 times a second. Turn it off if a very large mesh makes the viewport sluggish.
+		</member>
+		<member name="error_threshold" type="float" setter="set_error_threshold" getter="get_error_threshold" default="0.0">
+			This node's own error threshold, overriding the project's. 0 uses the project's setting, [code]godotite/lod/error_threshold[/code] (Project Settings, Godotite > LOD > Error Threshold), as nearly every node should. The threshold is the largest error, in pixels on screen, a drawn cluster may show: lower draws more detail. 2 is the default, 1 close to full detail, and 5 a performance setting. See [method set_global_error_threshold].
+		</member>
+		<member name="incremental_selection" type="bool" setter="set_incremental_selection" getter="is_incremental_selection" default="true">
+			Updates the last frame's cut rather than choosing from scratch. This is cheaper while the camera moves smoothly; leave it on. See [method select_cut_incremental].
+		</member>
+		<member name="last_select_usec" type="int" setter="" getter="get_last_select_usec">
+			How long the last selection took, in microseconds.
+		</member>
+		<member name="last_visited" type="int" setter="" getter="get_last_visited">
+			The number of clusters the last selection visited: its cost. Compare it with [member drawn_clusters], the number it drew.
+		</member>
+		<member name="layers" type="int" setter="set_layers" getter="get_layers" default="1">
+			The render layers the clusters are drawn on, as a VisualInstance3D's layers. Lights and cameras whose cull mask leaves them out do not see the mesh.
+		</member>
+		<member name="material" type="Material" setter="set_material" getter="get_material">
+			Overrides every cluster's material, for debug views such as the cluster colour shader. Empty uses [member materials]. Assigning a debug material sets its uniforms from [member color_mode] and the other debug settings straight away.
+		</member>
+		<member name="materials" type="Material[]" setter="set_materials" getter="get_materials" default="[]">
+			The source mesh's materials, one per source surface. Set by the builder. Each cluster takes the entry that its surface's source material index names.
+		</member>
+		<member name="measure_action" type="Callable" setter="" getter="get_measure_action" default="Callable()">
+			The Measure Error inspector button, as a [Callable]. It calls [method measure_error]. Read-only.
+		</member>
+		<member name="validate_action" type="Callable" setter="" getter="get_validate_action" default="Callable()">
+			The Validate DAG inspector button, as a [Callable]. It calls [method validate_dag]. Read-only.
+		</member>
+	</members>
+	<constants>
+		<constant name="COLOR_MODE_NONE" value="0" enum="ColorMode">
+			Leave the material's own colour alone.
+		</constant>
+		<constant name="COLOR_MODE_CLUSTER" value="1" enum="ColorMode">
+			A distinct hue per cluster. The "which cluster am I looking at" view.
+		</constant>
+		<constant name="COLOR_MODE_LEVEL" value="2" enum="ColorMode">
+			A hue per LOD level, so a mixed cut shows where the detail changes.
+		</constant>
+		<constant name="COLOR_MODE_ERROR" value="3" enum="ColorMode">
+			Blue (accurate) to red (coarse), by the cluster's simplification error.
+		</constant>
+		<constant name="DEBUG_VIEW_CUT" value="0" enum="DebugView">
+			A valid mixed-LOD cut, selected from [member debug_view_point] against the error threshold.
+		</constant>
+		<constant name="DEBUG_VIEW_LEVEL" value="1" enum="DebugView">
+			Only the clusters at [member debug_level]. A level may not cover the whole mesh.
+		</constant>
+		<constant name="DEBUG_VIEW_ALL" value="2" enum="DebugView">
+			Every cluster at once, with all levels overlapping.
+		</constant>
+	</constants>
+</class>

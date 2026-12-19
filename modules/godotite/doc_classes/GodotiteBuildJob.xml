@@ -1,0 +1,157 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<class name="GodotiteBuildJob" inherits="RefCounted" api_type="core" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="../../../doc/class.xsd">
+	<brief_description>
+		Low-level native builder that runs a Nanite-style cluster LOD build of a mesh on a worker thread.
+	</brief_description>
+	<description>
+		Low-level script-facing surface of the Godotite native builder. It runs the build that [GodotiteBuilder] drives: [method start_build] reads the source mesh and runs every stage on a worker thread, [method is_building], [method take_messages] and [method progress_line] are polled while it runs, [method bake_ready] bakes finished cluster meshes, [method finish_build] returns the build's error, and [method pack_dag] returns a Dictionary for [method GodotiteDAG.fill].
+		Most users should use [GodotiteBuilder] instead of this class. It is only needed for custom build pipelines or profiling, where the stages can also be called one at a time, in order: [method parse], [method build_adjacency], [method build_leaf_groups], [method build_dag] and [method pack_dag].
+		The build runs on its own thread rather than a [WorkerThreadPool] task, because the parallel loops inside the stages run serially when called from a pool thread. The main thread must call [method finish_build], [method pack_dag], [method bake_ready] and [method compress_meshes].
+		Failures are reported through [method finish_build] (or the return value of [method parse]) as an error [String]. An empty [String] means success.
+		This class is ported from Godotite (https://github.com/Arkaein/godotite) by Matt Heinzen, released under the MIT License. The port is part of the Godotite module in this engine.
+	</description>
+	<tutorials>
+	</tutorials>
+	<methods>
+		<method name="bake_ready">
+			<return type="int" />
+			<param index="0" name="budget_ms" type="float" />
+			<description>
+				Bakes the cluster meshes that the running build has finished, oldest first, for up to [param budget_ms] milliseconds. Call it on the main thread while polling [method is_building], so that prepared arrays are freed as the build goes rather than all being held until [method pack_dag]. Returns how many meshes were baked, or [code]0[/code] when no DAG exists yet.
+			</description>
+		</method>
+		<method name="build_adjacency">
+			<return type="void" />
+			<description>
+				Builds triangle adjacency for the mesh read by [method parse]. Only for stage-by-stage use, in order after [method parse]. [method start_build] does this internally.
+			</description>
+		</method>
+		<method name="build_dag">
+			<return type="void" />
+			<param index="0" name="cluster_group_size" type="int" />
+			<param index="1" name="material_split_penalty" type="float" />
+			<param index="2" name="bridge_jump_radius" type="float" />
+			<param index="3" name="drop_small_components" type="bool" />
+			<param index="4" name="drop_component_fraction" type="float" />
+			<param index="5" name="coarsen_seam_curves" type="bool" />
+			<param index="6" name="coarsen_mesh_boundaries" type="bool" />
+			<param index="7" name="uv_density_limit" type="float" />
+			<description>
+				Builds the whole DAG from the leaf groups already grown by [method build_leaf_groups]. Does nothing if there are no leaf groups. [param cluster_group_size] is the number of clusters grouped together at each level. [param material_split_penalty] and [param bridge_jump_radius] control how groups are split and bridged, [param drop_small_components] with [param drop_component_fraction] removes small disconnected pieces, [param coarsen_seam_curves] and [param coarsen_mesh_boundaries] control coarsening along seams and mesh boundaries, and [param uv_density_limit] limits how much UV density may change. Only for stage-by-stage use. [method start_build] does this internally.
+			</description>
+		</method>
+		<method name="build_leaf_groups">
+			<return type="void" />
+			<param index="0" name="min_cluster_triangles" type="int" />
+			<param index="1" name="material_split_penalty" type="float" />
+			<param index="2" name="boundary_edge_weight" type="float" />
+			<param index="3" name="bridge_disconnected" type="bool" />
+			<param index="4" name="bridge_jump_radius" type="float" />
+			<description>
+				Grows the leaf groups from the mesh read by [method parse] and [method build_adjacency]. [param min_cluster_triangles] is the smallest number of triangles in a leaf cluster. [param material_split_penalty] discourages clusters from crossing material boundaries, [param boundary_edge_weight] weights the mesh boundary edges, and [param bridge_disconnected] with [param bridge_jump_radius] joins disconnected pieces that lie within that distance of each other. The settings come from the exports of [GodotiteBuilder]. Only for stage-by-stage use. [method start_build] does this internally.
+			</description>
+		</method>
+		<method name="compress_meshes">
+			<return type="Vector2i" />
+			<param index="0" name="meshes" type="Array" />
+			<description>
+				Rebuilds the cluster meshes with vertex compression, without cracks between clusters ([code]GodotiteCompress[/code]). Pass the array of cluster meshes from the Dictionary returned by [method pack_dag]. Main thread only. Returns a [Vector2i] where [code]x[/code] is the number of clusters left uncompressed because of their size, and [code]y[/code] is the number of surfaces left uncompressed because their normals or tangents would not survive Godot's encoding. Returns [code](0, 0)[/code] when there is nothing to compress.
+			</description>
+		</method>
+		<method name="finish_build">
+			<return type="String" />
+			<description>
+				Waits for the running build to finish and returns its error message, or an empty [String] on success. A missing or unreadable source mesh is reported here too. Returns [code]"no build was started"[/code] if [method start_build] was never called. Call it on the main thread after [method is_building] returns [code]false[/code], and before [method pack_dag].
+			</description>
+		</method>
+		<method name="is_building" qualifiers="const">
+			<return type="bool" />
+			<description>
+				Returns [code]true[/code] while a build started by [method start_build] is still running.
+			</description>
+		</method>
+		<method name="level_stats" qualifiers="const">
+			<return type="Array" />
+			<description>
+				Returns per-level group statistics from the last [method build_dag], for diagnosing the shape of the DAG. Each entry gives the level, the number of groups, the clusters going in and coming out, and a histogram of group sizes.
+			</description>
+		</method>
+		<method name="pack_dag">
+			<return type="Dictionary" />
+			<description>
+				Flattens the built hierarchy into the arrays that [GodotiteDAG] stores, plus the cluster meshes, and returns them in a Dictionary for [method GodotiteDAG.fill]. Any meshes still queued for baking are baked first. Returns an empty Dictionary when there is no DAG or no root. The keys are [code]cluster_count[/code] (int), [code]root_index[/code] (int), the per-cluster and per-level integer arrays such as [code]levels[/code], [code]triangle_counts[/code], [code]child_offsets[/code], [code]child_indices[/code] and [code]surface_materials[/code] (PackedInt32Array), the error and radius arrays such as [code]errors[/code], [code]lod_radii[/code] and [code]parent_errors[/code] (PackedFloat32Array, where the root's [code]parent_errors[/code] is infinity), the center arrays [code]lod_centers[/code] and [code]parent_centers[/code] (PackedVector3Array), [code]debug_channel[/code] (int), and [code]meshes[/code] (Array of [ArrayMesh]).
+			</description>
+		</method>
+		<method name="parse">
+			<return type="String" />
+			<param index="0" name="mesh" type="Mesh" />
+			<param index="1" name="attribute_weight" type="float" />
+			<param index="2" name="uv_distortion_weight" type="float" />
+			<param index="3" name="include_tangents" type="bool" />
+			<param index="4" name="custom_attribute_weight" type="float" />
+			<description>
+				Reads [param mesh] and keeps the result for the following stage methods. Returns an empty [String] on success, or the error message if the mesh cannot be read. [param attribute_weight], [param uv_distortion_weight], [param include_tangents] and [param custom_attribute_weight] have the same meaning as in [method start_build]. Only for stage-by-stage use. [method start_build] parses internally.
+			</description>
+		</method>
+		<method name="peak_resident_mb" qualifiers="static">
+			<return type="float" />
+			<description>
+				Returns the peak engine memory allocated since the start of the process, in megabytes. This measures engine allocations, not the process's resident memory, so it differs from the C# original.
+			</description>
+		</method>
+		<method name="phase_timings" qualifiers="const">
+			<return type="Dictionary" />
+			<description>
+				Returns the per-phase timings of the last [method parse] as a Dictionary with [String] keys (phase names) and [float] values in milliseconds.
+			</description>
+		</method>
+		<method name="progress_line" qualifiers="const">
+			<return type="String" />
+			<description>
+				Returns the step in progress as [code]step: done/total[/code], or an empty [String] between steps.
+			</description>
+		</method>
+		<method name="reset_peak_resident" qualifiers="static">
+			<return type="void" />
+			<description>
+				Does nothing. There is no portable equivalent of resetting the peak resident memory, so the original C# reset is not reproduced. Kept for API compatibility.
+			</description>
+		</method>
+		<method name="resident_mb" qualifiers="static">
+			<return type="float" />
+			<description>
+				Returns the engine's current static memory use in megabytes. This measures engine allocations, not the process's resident memory, so it differs from the C# original.
+			</description>
+		</method>
+		<method name="start_build">
+			<return type="void" />
+			<param index="0" name="mesh" type="Mesh" />
+			<param index="1" name="attribute_weight" type="float" />
+			<param index="2" name="uv_distortion_weight" type="float" />
+			<param index="3" name="min_cluster_triangles" type="int" />
+			<param index="4" name="material_split_penalty" type="float" />
+			<param index="5" name="boundary_edge_weight" type="float" />
+			<param index="6" name="bridge_disconnected" type="bool" />
+			<param index="7" name="bridge_jump_radius" type="float" />
+			<param index="8" name="cluster_group_size" type="int" />
+			<param index="9" name="drop_small_components" type="bool" />
+			<param index="10" name="drop_component_fraction" type="float" />
+			<param index="11" name="coarsen_seam_curves" type="bool" />
+			<param index="12" name="coarsen_mesh_boundaries" type="bool" />
+			<param index="13" name="uv_density_limit" type="float" />
+			<param index="14" name="include_tangents" type="bool" />
+			<param index="15" name="custom_attribute_weight" type="float" />
+			<param index="16" name="color_attribute_weight" type="float" />
+			<param index="17" name="cell_triangles" type="int" />
+			<description>
+				Starts a whole build. The mesh is read on the calling thread, since that is an engine call, and then parsed and turned into a DAG on a worker thread. Poll [method is_building] until it returns [code]false[/code], then call [method finish_build] and [method pack_dag] on the main thread. [param mesh] is the source mesh. The remaining parameters are the build settings, which [GodotiteBuilder] takes from its exports: the attribute and UV weights, the leaf clustering settings ([param min_cluster_triangles], [param material_split_penalty], [param boundary_edge_weight], [param bridge_disconnected], [param bridge_jump_radius]), the DAG settings ([param cluster_group_size], [param drop_small_components], [param drop_component_fraction], [param coarsen_seam_curves], [param coarsen_mesh_boundaries], [param uv_density_limit]), whether to keep tangents ([param include_tangents]), the custom and color attribute weights, and [param cell_triangles]. When [param cell_triangles] is above [code]0[/code] and the source has more triangles than that, the mesh is built in chunks of about that many triangles to limit peak memory. Calling it while a build is running is an error.
+			</description>
+		</method>
+		<method name="take_messages">
+			<return type="PackedStringArray" />
+			<description>
+				Returns the progress messages reported since the last call, oldest first. Each message is returned only once.
+			</description>
+		</method>
+	</methods>
+</class>

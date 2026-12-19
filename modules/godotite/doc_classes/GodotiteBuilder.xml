@@ -1,0 +1,191 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<class name="GodotiteBuilder" inherits="Node3D" api_type="core" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="../../../doc/class.xsd">
+	<brief_description>
+		Builds a mesh into a [GodotiteLOD] cluster hierarchy, in the editor, for the [GodotiteLOD] to draw.
+	</brief_description>
+	<description>
+		Set [member source] to the [MeshInstance3D] holding the mesh and press Regenerate. The build runs in the background, with its progress in the Output panel. The first build makes a [GodotiteLOD] next to this node, named after the source, and sets [member output] to it; later builds update that node in place. The built [GodotiteDAG] is saved beside the scene, as a file of its own in the project's DAG folder (the [code]godotite/build/dag_folder[/code] project setting, [code]res://godotite_generated/[/code] by default), so the scene file stays small; see [member dag_path]. [br][br]
+		This node does nothing in a running game, and the source mesh can stay hidden. [br][br]
+		Ported from Godotite (https://github.com/Arkaein/godotite) by Matt Heinzen, MIT License. Unlike the addon, building needs no .NET: [method native_problem] always returns an empty string. [br][br]
+		[b]Settings:[/b] most meshes need none changed. [member min_cluster_triangles] trades draw calls against finer choices of detail. The Advanced settings tune how clusters are made and simplified, how seams, outlines and separate pieces are treated, and what the output stores. [br][br]
+		[b]Scripting:[/b] [method build_from_mesh] builds with no scene or editor involved, and blocks until done. [method build_from_mesh_async] and [method build_dag] cannot be awaited: connect to [signal build_finished] instead.
+	</description>
+	<tutorials>
+	</tutorials>
+	<methods>
+		<method name="assemble_lod_node">
+			<return type="GodotiteLOD" />
+			<param index="0" name="built" type="Dictionary" />
+			<description>
+				Makes a [GodotiteLOD] holding a DAG built by [method build_from_mesh] (passed as [param built]), owning its own children, so it can be packed into a scene as it is. The node is named [code]"GodotiteLOD"[/code].
+			</description>
+		</method>
+		<method name="build_dag">
+			<return type="void" />
+			<description>
+				Builds the hierarchy from [member source] in the background and publishes it to the [member output] node, as the Regenerate button does. Does nothing, with a warning, if a build is already running. Emits [signal build_finished] when done, with the [code]built[/code] Dictionary (empty on failure). The build cannot be awaited.
+			</description>
+		</method>
+		<method name="build_from_mesh">
+			<return type="Dictionary" />
+			<param index="0" name="source_mesh" type="ArrayMesh" />
+			<description>
+				Builds a LOD hierarchy from [param source_mesh] and returns it, with no scene or editor needed: this is the entry point the import pipeline uses. Blocks until the build is done, printing progress as it goes. Returns a Dictionary with the packed [GodotiteDAG] under the key [code]"dag"[/code] and the source materials under [code]"materials"[/code], or an empty Dictionary if the mesh is empty or the build is unavailable. The settings are this node's.
+			</description>
+		</method>
+		<method name="build_from_mesh_async">
+			<return type="void" />
+			<param index="0" name="source_mesh" type="ArrayMesh" />
+			<description>
+				The non-blocking form of [method build_from_mesh]: it cannot be awaited and returns nothing. Progress is checked once a frame, so the editor stays responsive. The node must be in the scene tree. When done, it emits [signal build_finished] with the same Dictionary [method build_from_mesh] returns, or an empty one on failure.
+			</description>
+		</method>
+		<method name="get_mesh_path_meta" qualifiers="static">
+			<return type="String" />
+			<description>
+				Returns the name of the metadata key that holds the file path a [MeshInstance3D]'s mesh can be loaded from, when the node does not hold the mesh itself.
+			</description>
+		</method>
+		<method name="get_output_node" qualifiers="const">
+			<return type="GodotiteLOD" />
+			<description>
+				Returns the resolved [member output] node, or [code]null[/code] when [member output] is unset or no longer points at a [GodotiteLOD].
+			</description>
+		</method>
+		<method name="get_source_node" qualifiers="const">
+			<return type="MeshInstance3D" />
+			<description>
+				Returns the resolved [member source] node, or [code]null[/code] when [member source] is unset or no longer points at a [MeshInstance3D].
+			</description>
+		</method>
+		<method name="is_reloadable" qualifiers="static">
+			<return type="bool" />
+			<param index="0" name="mesh" type="Mesh" />
+			<description>
+				Returns [code]true[/code] if [param mesh] lives in a file of its own, so a node can let go of it and load it again later. A mesh embedded in a scene has no file to come back from.
+			</description>
+		</method>
+		<method name="mark_scene_unsaved" qualifiers="static">
+			<return type="void" />
+			<description>
+				In the editor, marks the edited scene as changed, so that it is saved before the project runs. Code that changes a scene, such as a build, needs to call it. Does nothing in a game.
+			</description>
+		</method>
+		<method name="native_problem" qualifiers="static">
+			<return type="String" />
+			<description>
+				Always returns an empty string. It is kept for compatibility with the .NET version of Godotite, where it explains why the C# builder cannot run; this module needs no .NET.
+			</description>
+		</method>
+		<method name="release_mesh" qualifiers="static">
+			<return type="bool" />
+			<param index="0" name="node" type="MeshInstance3D" />
+			<description>
+				Lets go of the mesh of [param node], keeping its file path, if the mesh can be loaded again. Returns [code]true[/code] if the mesh was released.
+			</description>
+		</method>
+		<method name="resolve_mesh" qualifiers="static">
+			<return type="Mesh" />
+			<param index="0" name="node" type="MeshInstance3D" />
+			<description>
+				Returns the mesh of [param node]: the one it holds, or else the one its file path names, loaded. Returns [code]null[/code] if neither exists. Use this rather than reading the node's mesh when the source may be hidden, since a hidden source holds only its path.
+			</description>
+		</method>
+		<method name="resolve_source_mesh" qualifiers="const">
+			<return type="Mesh" />
+			<description>
+				Returns the mesh to build from: the mesh of the [member source] node, held or loaded from its path.
+			</description>
+		</method>
+		<method name="resolved_min_cluster_triangles" qualifiers="const">
+			<return type="int" />
+			<param index="0" name="triangle_count" type="int" />
+			<description>
+				Returns the cluster size a build of a mesh with [param triangle_count] triangles uses: [member min_cluster_triangles], or, when that is [code]0[/code], a size between 4096 and 8192 chosen to give about a thousand clusters.
+			</description>
+		</method>
+		<method name="to_array_mesh" qualifiers="static">
+			<return type="ArrayMesh" />
+			<param index="0" name="mesh" type="Mesh" />
+			<description>
+				Converts [param mesh] to an [ArrayMesh] with its triangle surfaces and their materials, for any other kind of mesh, such as a [TorusMesh] or a [BoxMesh] that is not an [ArrayMesh]. Returns [code]null[/code] for [code]null[/code].
+			</description>
+		</method>
+	</methods>
+	<members>
+		<member name="attribute_weight" type="float" setter="set_attribute_weight" getter="get_attribute_weight" default="8.0">
+			How costly it is to simplify across a UV or normal seam, against moving the surface. Higher keeps seams detailed for longer. [code]0[/code] ignores seams.
+		</member>
+		<member name="boundary_edge_weight" type="float" setter="set_boundary_edge_weight" getter="get_boundary_edge_weight" default="0.05">
+			How strongly clustering prefers compact clusters with short borders. Cluster borders are locked while simplifying, so shorter borders simplify further. [code]0[/code] clusters by bounding box alone.
+		</member>
+		<member name="bridge_disconnected" type="bool" setter="set_bridge_disconnected" getter="is_bridge_disconnected" default="true">
+			Lets clusters gather pieces of the mesh that share no edges. Needed for meshes made of many separate parts, as most authored scenes are: without it each small piece is a cluster of its own and little simplifies.
+		</member>
+		<member name="bridge_jump_radius" type="float" setter="set_bridge_jump_radius" getter="get_bridge_jump_radius" default="1.0">
+			How far a cluster may reach for an unconnected triangle, as a multiple of its own size. Keeps bridged clusters compact.
+		</member>
+		<member name="cell_triangles" type="int" setter="set_cell_triangles" getter="get_cell_triangles" default="4000000">
+			Meshes with more triangles than this are built in cells of at most this many, so build memory follows the cell size rather than the whole mesh. In the addon this costs about 1.5 GB plus 0.2 KB per source triangle at the default. Cell borders keep a thin line of full detail until the cells are merged. [code]0[/code] always builds the mesh whole. Lower it if a build runs out of memory.
+		</member>
+		<member name="coarsen_mesh_boundaries" type="bool" setter="set_coarsen_mesh_boundaries" getter="is_coarsen_mesh_boundaries" default="true">
+			Lets the mesh's open outlines (edges with nothing on the other side) simplify, priced by how far the outline moves. Off keeps every outline at full detail.
+		</member>
+		<member name="coarsen_seam_curves" type="bool" setter="set_coarsen_seam_curves" getter="is_coarsen_seam_curves" default="true">
+			Lets UV and normal seams lose vertices along their length; the seam itself is always kept. Off pins every seam at full detail through every level, which makes the coarsest levels far heavier.
+		</member>
+		<member name="color_attribute_weight" type="float" setter="set_color_attribute_weight" getter="get_color_attribute_weight" default="-1.0">
+			Like [member custom_attribute_weight], but for vertex colour. Negative uses [member custom_attribute_weight]. Set [code]0[/code] when the colour channel holds data rather than visible colour.
+		</member>
+		<member name="compress_vertices" type="bool" setter="set_compress_vertices" getter="is_compress_vertices" default="true">
+			Stores cluster meshes with Godot's vertex compression: about 29 instead of 46 bytes of video memory per source triangle, and crack-free. Turn it off only to compare.
+		</member>
+		<member name="custom_attribute_weight" type="float" setter="set_custom_attribute_weight" getter="get_custom_attribute_weight" default="0.5">
+			How costly changes to the custom vertex channels (CUSTOM0-3) are while simplifying: for example material blend weights, where a change moves a visible border. At [code]1[/code], swapping a value completely across an edge costs about as much as moving the surface by that edge's length. [code]0[/code] ignores them.
+		</member>
+		<member name="dag_path" type="String" setter="set_dag_path" getter="get_dag_path" default="&quot;&quot;">
+			The file the DAG is saved to. Leave it empty: the first build names a new file in the project's DAG folder (the [code]godotite/build/dag_folder[/code] project setting, Project Settings > Godotite > Build > DAG Folder), after the scene, the LOD node and the DAG's UID. Later builds overwrite the file the [member output] already uses, wherever it has been moved since, so moving or renaming files breaks nothing. Set a path to choose the file yourself.
+		</member>
+		<member name="drop_component_fraction" type="float" setter="set_drop_component_fraction" getter="get_drop_component_fraction" default="0.25">
+			The largest piece that may be dropped, as a share of its group's size. A dropped piece's size is added to its cluster's error, so it only vanishes where it would be under the error threshold anyway.
+		</member>
+		<member name="drop_small_components" type="bool" setter="set_drop_small_components" getter="is_drop_small_components" default="true">
+			Lets separate pieces disappear at a distance, once a whole piece is smaller than the error its level already allows. Only whole pieces go, so no holes open.
+		</member>
+		<member name="include_tangents" type="bool" setter="set_include_tangents" getter="is_include_tangents" default="true">
+			Gives clusters tangents, which normal-mapped materials need; they are generated where the source has none. Costs no video memory and a little build memory.
+		</member>
+		<member name="material" type="Material" setter="set_material" getter="get_material">
+			Overrides the material of every generated cluster. Leave it empty to keep the source mesh's own materials; set one for debug shading.
+		</member>
+		<member name="material_split_penalty" type="float" setter="set_material_split_penalty" getter="get_material_split_penalty" default="0.05">
+			How strongly clustering keeps each cluster to one material, since a cluster spanning two materials costs an extra draw call. [code]0[/code] ignores materials.
+		</member>
+		<member name="min_cluster_triangles" type="int" setter="set_min_cluster_triangles" getter="get_min_cluster_triangles" default="4096">
+			The fewest triangles in a leaf cluster. Larger clusters mean fewer draw calls and cheaper selection; smaller ones a finer-grained choice of detail. 4096 suits most meshes. [code]0[/code] picks a size from the mesh, between 4096 and 8192, aiming for about a thousand clusters. Negative values are treated as [code]0[/code].
+		</member>
+		<member name="output" type="NodePath" setter="set_output" getter="get_output" default="NodePath(&quot;&quot;)">
+			The [GodotiteLOD] node a build is published to, updated in place: it keeps its place in the scene, its name and its settings. Left empty, the first build makes one right after this node, named after the source with "LOD" added, and sets this to it. Builders each have their own, so several can share a parent.
+		</member>
+		<member name="regenerate_action" type="Callable" setter="" getter="get_regenerate_action" default="Callable()">
+			The action behind the Regenerate button, as a [Callable] that calls [method build_dag]. It is read-only.
+		</member>
+		<member name="source" type="NodePath" setter="set_source" getter="get_source" default="NodePath(&quot;&quot;)">
+			The [MeshInstance3D] whose mesh is built. The first build hides it, since its LOD now draws it. While hidden it lets go of its mesh and keeps only the mesh file's path, so neither the editor nor the game loads it with the scene; showing it loads the mesh again. Only a mesh saved in a file of its own can be let go of. A script on the source should not take an empty mesh to mean "not generated": a hidden source has none, only the path. [method resolve_mesh] gives the mesh either way.
+		</member>
+		<member name="uv_density_limit" type="float" setter="set_uv_density_limit" getter="get_uv_density_limit" default="4.0">
+			The most one simplification step may change a triangle's texel density, as a factor; steps beyond it are refused. Lower protects texturing and simplifies less. [code]0[/code] turns the test off.
+		</member>
+		<member name="uv_distortion_weight" type="float" setter="set_uv_distortion_weight" getter="get_uv_distortion_weight" default="1.0">
+			How costly it is to stretch or skew the texture mapping while simplifying. Higher keeps textures cleaner, for more triangles. [code]0[/code] prices the shape alone.
+		</member>
+	</members>
+	<signals>
+		<signal name="build_finished">
+			<param index="0" name="built" type="Dictionary" />
+			<description>
+				Emitted when a build started by [method build_from_mesh_async] or [method build_dag] finishes. [param built] has the same keys as the Dictionary [method build_from_mesh] returns: [code]"dag"[/code] and [code]"materials"[/code], or it is empty if the build failed.
+			</description>
+		</signal>
+	</signals>
+</class>

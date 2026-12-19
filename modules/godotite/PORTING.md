@@ -14,7 +14,7 @@ Everything in the addon is ported except the demo scene. Verified against the or
 | Runtime (`GodotiteDAG`, `GodotiteLOD`) | Same cuts as the GDScript on every benchmark path; selection 30–80× faster. |
 | `GodotiteBuilder`, `GodotiteConverter` | Blocking build through the node; `.glb` import with *Build Lod* replaces the mesh with a `GodotiteLOD`. |
 | Validate DAG, Measure Error | Output identical, line for line, to the GDScript tools on the same DAG and view point. |
-| Editor plugin, import, export | Editor starts clean; import options match the addon's names. Export and the Tools menu items are untested. |
+| Editor plugin, import, export | Editor starts clean; import options match the addon's names. Export: a scene referring to its DAG only by `dag_file` ships the DAG, a `.glb` with an embedded DAG works, both load and draw from the `.pck` with the debug channel stripped. The Tools menu items are untested. |
 
 ### API differences from the addon
 

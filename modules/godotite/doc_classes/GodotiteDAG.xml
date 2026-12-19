@@ -1,0 +1,129 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<class name="GodotiteDAG" inherits="Resource" api_type="core" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="../../../doc/class.xsd">
+	<brief_description>
+		A built Godotite LOD hierarchy: every cluster's mesh, and what choosing among them needs.
+	</brief_description>
+	<description>
+		A built Godotite LOD hierarchy. It is made by a [GodotiteBuilder] or the importer, and drawn by a [GodotiteLOD]. It is saved as its own [code].res[/code] file, so the scene holding the [GodotiteLOD] stays small.
+		The hierarchy is a DAG (directed acyclic graph) of clusters. The leaves, level 0, are the source mesh at full detail, cut into pieces. Each level above merges groups of neighbouring clusters, simplifies them to about half the triangles, and splits them again, up to a single root. Each cluster records its simplification error and a bound, from which a [GodotiteLOD] works out how wrong it would look from the camera.
+		The arrays are index-aligned, one entry per cluster. Clusters are ordered leaves first (ascending level), so a parent always has a higher index than its children. [method children_of] gives a cluster's children. Most games never read the arrays: they are here for tools and for debugging.
+		This class is ported from Godotite (https://github.com/Arkaein/godotite) by Matt Heinzen, released under the MIT License.
+	</description>
+	<tutorials>
+	</tutorials>
+	<methods>
+		<method name="children_of" qualifiers="const">
+			<return type="PackedInt32Array" />
+			<param index="0" name="index" type="int" />
+			<description>
+				Returns the children of the cluster at [param index]: the finer clusters it replaces. Empty for a leaf.
+			</description>
+		</method>
+		<method name="fill">
+			<return type="void" />
+			<param index="0" name="data" type="Dictionary" />
+			<description>
+				Fills this DAG from the builder's packed arrays and meshes, in the current format. Used by [GodotiteBuilder].
+			</description>
+		</method>
+		<method name="format_problem" qualifiers="const">
+			<return type="String" />
+			<description>
+				Returns why this version of Godotite cannot draw this DAG's format, or an empty [String] if it can.
+			</description>
+		</method>
+		<method name="is_leaf" qualifiers="const">
+			<return type="bool" />
+			<param index="0" name="index" type="int" />
+			<description>
+				Returns [code]true[/code] if the cluster at [param index] is a leaf: full detail, with no children.
+			</description>
+		</method>
+		<method name="is_valid" qualifiers="const">
+			<return type="bool" />
+			<description>
+				Returns [code]true[/code] if this holds a usable hierarchy: a format this version can draw, clusters, a root, and arrays of matching sizes.
+			</description>
+		</method>
+		<method name="surface_materials_of" qualifiers="const">
+			<return type="PackedInt32Array" />
+			<param index="0" name="index" type="int" />
+			<description>
+				Returns the source material indices of the surfaces of the cluster at [param index]. Empty for a DAG built before surface materials were recorded.
+			</description>
+		</method>
+	</methods>
+	<members>
+		<member name="child_counts" type="PackedInt32Array" setter="set_child_counts" getter="get_child_counts" default="PackedInt32Array()">
+			How many children each cluster has: 0 for a leaf.
+		</member>
+		<member name="child_indices" type="PackedInt32Array" setter="set_child_indices" getter="get_child_indices" default="PackedInt32Array()">
+			Every cluster's children, in runs given by [member child_offsets] and [member child_counts].
+		</member>
+		<member name="child_offsets" type="PackedInt32Array" setter="set_child_offsets" getter="get_child_offsets" default="PackedInt32Array()">
+			Where each cluster's children start in [member child_indices] (a CSR layout; see [method children_of]).
+		</member>
+		<member name="cluster_count" type="int" setter="set_cluster_count" getter="get_cluster_count" default="0">
+			How many clusters the hierarchy holds.
+		</member>
+		<member name="debug_channel" type="int" setter="set_debug_channel" getter="get_debug_channel" default="-1">
+			The custom channel, 0 to 3, that the cluster meshes carry their debug data in (material tag, cluster hue, level, error), or -1 for none: the source used all four, or the export stripped it. The debug views need it.
+		</member>
+		<member name="errors" type="PackedFloat32Array" setter="set_errors" getter="get_errors" default="PackedFloat32Array()">
+			Each cluster's simplification error, in the mesh's units: how far it may sit from full detail. The clusters made from one group share their error and bounds, so they always switch together.
+		</member>
+		<member name="format_version" type="int" setter="set_format_version" getter="get_format_version" default="0">
+			The format this DAG was built in: [constant FORMAT_VERSION] at the time it was built, or 0 for a DAG built before formats were numbered.
+		</member>
+		<member name="levels" type="PackedInt32Array" setter="set_levels" getter="get_levels" default="PackedInt32Array()">
+			Each cluster's level: 0 for the leaves (the source's full detail), counting up towards the root.
+		</member>
+		<member name="lod_centers" type="PackedVector3Array" setter="set_lod_centers" getter="get_lod_centers" default="PackedVector3Array()">
+			Centre of the bounding sphere that goes with each cluster's error (see [member errors]).
+		</member>
+		<member name="lod_inner_radii" type="PackedFloat32Array" setter="set_lod_inner_radii" getter="get_lod_inner_radii" default="PackedFloat32Array()">
+			Inner radius of each cluster's bound: its geometry lies between this and [member lod_radii], so a camera inside a hollow mesh (a room, a cave, a hollow planet) gets its true distance. 0 for a plain sphere; empty means all 0.
+		</member>
+		<member name="lod_radii" type="PackedFloat32Array" setter="set_lod_radii" getter="get_lod_radii" default="PackedFloat32Array()">
+			Radius of the bounding sphere that goes with each cluster's error (see [member errors]).
+		</member>
+		<member name="meshes" type="ArrayMesh[]" setter="set_meshes" getter="get_meshes" default="[]">
+			One [ArrayMesh] per cluster.
+		</member>
+		<member name="parent_centers" type="PackedVector3Array" setter="set_parent_centers" getter="get_parent_centers" default="PackedVector3Array()">
+			Centre of the parent's bound, as [member lod_centers] is for the cluster.
+		</member>
+		<member name="parent_errors" type="PackedFloat32Array" setter="set_parent_errors" getter="get_parent_errors" default="PackedFloat32Array()">
+			The error of the coarser clusters that replace each cluster; [code]INF[/code] for the root, which has none.
+		</member>
+		<member name="parent_inner_radii" type="PackedFloat32Array" setter="set_parent_inner_radii" getter="get_parent_inner_radii" default="PackedFloat32Array()">
+			Inner radius of the parent's shell bound, as [member lod_inner_radii] is for the cluster.
+		</member>
+		<member name="parent_radii" type="PackedFloat32Array" setter="set_parent_radii" getter="get_parent_radii" default="PackedFloat32Array()">
+			Radius of the parent's bound, as [member lod_radii] is for the cluster.
+		</member>
+		<member name="root_index" type="int" setter="set_root_index" getter="get_root_index" default="-1">
+			The index of the root, the coarsest cluster.
+		</member>
+		<member name="surface_material_counts" type="PackedInt32Array" setter="set_surface_material_counts" getter="get_surface_material_counts" default="PackedInt32Array()">
+			How many surfaces (materials) each cluster has: its draw calls.
+		</member>
+		<member name="surface_material_offsets" type="PackedInt32Array" setter="set_surface_material_offsets" getter="get_surface_material_offsets" default="PackedInt32Array()">
+			Where each cluster's surfaces start in [member surface_materials]. A cluster has one surface per material it contains.
+		</member>
+		<member name="surface_materials" type="PackedInt32Array" setter="set_surface_materials" getter="get_surface_materials" default="PackedInt32Array()">
+			The source material index of every cluster surface, in runs given by [member surface_material_offsets] and [member surface_material_counts].
+		</member>
+		<member name="triangle_counts" type="PackedInt32Array" setter="set_triangle_counts" getter="get_triangle_counts" default="PackedInt32Array()">
+			Triangles per cluster.
+		</member>
+	</members>
+	<constants>
+		<constant name="FORMAT_VERSION" value="1">
+			The format the builder writes DAGs in. Raised whenever the stored data changes meaning.
+		</constant>
+		<constant name="OLDEST_FORMAT_VERSION" value="0">
+			The oldest format this version of Godotite can draw. Raised only when a change leaves older DAGs unusable; until then they are drawn as they are.
+		</constant>
+	</constants>
+</class>
