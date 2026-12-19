@@ -11,6 +11,7 @@ def get_doc_classes():
         "GodotiteDAG",
         "GodotiteLOD",
         "GodotiteBuildJob",
+        "GodotiteBuilder",
     ]
 
 

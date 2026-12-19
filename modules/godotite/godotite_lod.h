@@ -18,6 +18,8 @@
 #include "scene/resources/material.h"
 
 class Camera3D;
+class GodotiteMeasure;
+class GodotiteValidate;
 
 // Draws a large mesh at the detail the screen needs, from a GodotiteDAG.
 //
@@ -34,6 +36,22 @@ public:
 	// Clamp on the distance used to project error, so a cluster containing the view point does not
 	// divide by zero and select as if infinitely detailed.
 	static constexpr double MIN_PROJECTION_DISTANCE = 0.01;
+
+	// How a debug colour material (create_cluster_debug_material()) tints the clusters. The values are
+	// pushed straight into the shader's `color_mode` uniform, so the order is part of the contract.
+	enum ColorMode {
+		COLOR_MODE_NONE, // Leave the material's own colour alone.
+		COLOR_MODE_CLUSTER, // A distinct hue per cluster. The "which cluster am I looking at" view.
+		COLOR_MODE_LEVEL, // Hue by LOD level, so a mixed cut shows where detail changes.
+		COLOR_MODE_ERROR, // Blue (accurate) to red (coarse), by the cluster's simplification error.
+	};
+
+	// Which clusters Apply Debug View shows.
+	enum DebugView {
+		DEBUG_VIEW_CUT, // A valid mixed-LOD cut, selected from debug_view_point against the error threshold.
+		DEBUG_VIEW_LEVEL, // Only clusters at debug_level. A level may not cover the whole mesh.
+		DEBUG_VIEW_ALL, // Every cluster at once, all levels overlapping.
+	};
 
 private:
 	// Coarsest the budget may drive the threshold.
@@ -68,6 +86,12 @@ private:
 	uint32_t layers = 1;
 	TypedArray<Material> materials;
 	Ref<Material> material;
+	ColorMode color_mode = COLOR_MODE_CLUSTER;
+	double color_saturation = 0.45;
+	double color_value = 1.0;
+	DebugView debug_view = DEBUG_VIEW_CUT;
+	int debug_level = 0;
+	Vector3 debug_view_point;
 
 	// --- Rendering state ---
 	// One server instance per cluster (invalid RID where a cluster has no mesh). The mesh references
@@ -131,6 +155,18 @@ private:
 	Transform3D _editor_camera;
 	uint64_t _editor_next_usec = 0;
 
+	// The full-detail vertices Measure Error measures at most, evenly spaced: enough for a max and
+	// percentiles that hold, few enough that a large mesh measures in seconds.
+	static constexpr int MEASURE_SAMPLES = 20000;
+
+	// True while Validate DAG or Measure Error runs: they work across several frames, during which
+	// selection and the editor preview must not change the cut under them, nor a second press start
+	// another. Exactly one of the two tool objects exists while it is set.
+	bool _tool_running = false;
+	GodotiteValidate *_validator = nullptr;
+	GodotiteMeasure *_measure = nullptr;
+	uint64_t _tool_started_msec = 0;
+
 	bool _selectable() const;
 	void _bind_dag();
 	void _build_parent_map();
@@ -139,6 +175,13 @@ private:
 	void _apply_layers();
 	void _set_cluster_visible(int p_index, bool p_value);
 	void _hide_all();
+	void _set_all_visible(bool p_value);
+	void _show_level(int p_level);
+	void _apply_debug_view_uniforms();
+	Vector<Ref<ShaderMaterial>> _debug_materials() const;
+	bool _begin_tool(const String &p_tool_name);
+	void _tool_step();
+	void _tool_end();
 	void _load_dag_file();
 	void _update_editor_preview();
 	void _update_budget_scale();
@@ -167,6 +210,12 @@ public:
 	static void set_global_error_threshold(double p_value);
 	static String resolve_dag_reference(const String &p_file, const String &p_fallback_path);
 
+	// Debug materials, built in code since a module has no res:// files: the cluster colour shader
+	// (tools/cluster_debug.gdshader) and the graybox checker (tools/graybox_checker.gdshader), with the
+	// settings of the addon's cluster_debug.tres and graybox_checker.tres.
+	static Ref<ShaderMaterial> create_cluster_debug_material();
+	static Ref<ShaderMaterial> create_graybox_checker_material();
+
 	// Properties.
 	void set_dag(const Ref<GodotiteDAG> &p_dag);
 	Ref<GodotiteDAG> get_dag() const { return dag; }
@@ -190,6 +239,42 @@ public:
 	TypedArray<Material> get_materials() const { return materials; }
 	void set_material(const Ref<Material> &p_material);
 	Ref<Material> get_material() const { return material; }
+
+	// Debug.
+	void set_color_mode(ColorMode p_mode);
+	ColorMode get_color_mode() const { return color_mode; }
+	void set_color_saturation(double p_value) { color_saturation = p_value; }
+	double get_color_saturation() const { return color_saturation; }
+	void set_color_value(double p_value) { color_value = p_value; }
+	double get_color_value() const { return color_value; }
+	void set_debug_view(DebugView p_view) { debug_view = p_view; }
+	DebugView get_debug_view() const { return debug_view; }
+	void set_debug_level(int p_level) { debug_level = p_level; }
+	int get_debug_level() const { return debug_level; }
+	void set_debug_view_point(const Vector3 &p_point) { debug_view_point = p_point; }
+	Vector3 get_debug_view_point() const { return debug_view_point; }
+
+	// The inspector's tool buttons: Callables onto the methods below.
+	Callable get_apply_debug_view_action() const;
+	Callable get_validate_action() const;
+	Callable get_measure_action() const;
+
+	// Shows the clusters Debug View picks and prints a summary: what the Apply Debug View button does.
+	void apply_debug_view();
+	// Checks the DAG (see GodotiteValidate) and prints the report: what the Validate DAG button does.
+	// Works over several frames, one check per frame, with a progress line before each.
+	void validate_dag();
+	// Sweeps the error threshold from the active camera and prints the measured screen error against
+	// triangles and draw calls (see GodotiteMeasure): what the Measure Error button does. One
+	// threshold per frame. Restores the threshold afterwards, but leaves a cut selected.
+	void measure_error();
+	bool is_tool_running() const { return _tool_running; }
+	// Brings the debug colour material up to date: Color Mode, Color Saturation and Color Value, and the
+	// DAG's levels and errors. Called when they change.
+	void apply_cluster_colors();
+	// What is drawn, as one line: clusters, triangles, and whether it is a valid cut (every part of the
+	// mesh drawn exactly once).
+	String debug_view_summary() const;
 
 	// Stats (read-only).
 	int64_t get_drawn_clusters() const { return drawn_clusters; }
@@ -226,4 +311,8 @@ public:
 	bool is_drawn(int p_index) const;
 
 	GodotiteLOD();
+	~GodotiteLOD();
 };
+
+VARIANT_ENUM_CAST(GodotiteLOD::ColorMode);
+VARIANT_ENUM_CAST(GodotiteLOD::DebugView);

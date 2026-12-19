@@ -9,6 +9,10 @@
 
 #include "godotite_lod.h"
 
+#include "build/godotite_common.h"
+#include "godotite_measure.h"
+#include "godotite_validate.h"
+
 #include "core/config/engine.h"
 #include "core/config/project_settings.h"
 #include "core/io/resource_loader.h"
@@ -17,6 +21,7 @@
 #include "core/os/os.h"
 #include "scene/3d/camera_3d.h"
 #include "scene/main/viewport.h"
+#include "scene/resources/shader.h"
 #include "scene/resources/3d/world_3d.h"
 #include "servers/rendering/rendering_server.h"
 
@@ -31,12 +36,221 @@ double GodotiteLOD::_global_error_threshold = std::numeric_limits<double>::quiet
 
 static constexpr double GODOTITE_INF = std::numeric_limits<double>::infinity();
 
+// The debug shaders, kept identical to the addon's tools/cluster_debug.gdshader and
+// tools/graybox_checker.gdshader.
+static const char *const CLUSTER_DEBUG_SHADER = R"GODOTITE_SHADER(shader_type spatial;
+
+// Cluster visualisation: normally lit surface tinted per cluster, flat-shaded to show facets.
+//
+// The tint comes from a VERTEX CHANNEL, not from an `instance uniform`. Instance shader variables
+// are allocated out of one fixed-size buffer — 65536 bytes by default, roughly 4096 instances — so
+// tinting a large DAG either failed outright or forced cluster size up to suit the debug view
+// rather than the geometry, which is the wrong thing to be tuning against. A vertex channel has no
+// such budget and costs nothing per frame.
+//
+// The channel is the highest custom one the source leaves free, recorded in the DAG as
+// `debug_channel` and pushed here by GodotiteLOD. It used to be vertex colour, which overwrote the
+// source's own colours. The builder bakes four values per corner, all of them known at build time:
+//
+//   R  material tag (material index / 15)
+//   G  cluster hue, golden-angle stepped so neighbours land far apart on the wheel
+//   B  level / 255
+//   A  the cluster's error as a fraction of its own diameter
+//
+// So switching view costs a uniform assignment rather than a rebuild.
+//
+// Structure is shown by FLAT SHADING rather than a wireframe. The barycentric wireframe this used to
+// draw derived corners from VERTEX_ID % 3, which only means anything on non-indexed geometry —
+// cluster meshes have been indexed since Phase 13, so it would draw noise. Flat shading needs no
+// particular mesh format: the face normal comes from screen-space derivatives of position.
+
+// Matches GodotiteLOD.ColorMode exactly: 0 NONE, 1 CLUSTER, 2 LEVEL, 3 ERROR. The values are pushed
+// straight from that enum, so the two must not drift.
+uniform int color_mode : hint_range(0, 3) = 1;
+// Which custom channel, CUSTOM0–3, holds the debug data. Set by GodotiteLOD from the DAG.
+uniform int debug_channel : hint_range(0, 3) = 3;
+// Highest level in the DAG, so LEVEL mode can span the full hue range whatever the depth.
+uniform float max_level = 1.0;
+// Largest error-over-diameter in the DAG, for the same reason. The baked fraction is bounded by the
+// clamp at twice the radius, but real clusters sit far below it — measured on terrain the whole DAG
+// spanned 0.000 to 0.200, so without rescaling the error view uses a fifth of the hue range and
+// everything reads as uniformly accurate.
+uniform float max_error_fraction = 1.0;
+uniform float saturation : hint_range(0.0, 1.0) = 0.45;
+uniform float value : hint_range(0.0, 1.0) = 1.0;
+
+uniform float tint_strength : hint_range(0.0, 1.0) = 0.85;
+uniform vec4 base_color : source_color = vec4(0.8, 0.8, 0.85, 1.0);
+// Flat per-face normals instead of interpolated ones, so every triangle reads as a facet and the
+// tessellation is visible without any wireframe.
+uniform bool flat_shading = true;
+uniform float roughness_value : hint_range(0.0, 1.0) = 0.85;
+
+varying vec4 cluster_data;
+
+vec3 hsv_to_rgb(float h, float s, float v) {
+	vec3 k = mod(vec3(5.0, 3.0, 1.0) + h * 6.0, 6.0);
+	return v - v * s * max(vec3(0.0), min(min(k, 4.0 - k), vec3(1.0)));
+}
+
+// ALBEDO is linear, and an HSV wheel is sRGB. Without this the tint is written as though sRGB values
+// were already linear, which displays about a gamma too bright and washes every hue out — the reason
+// the level and error views lost their contrast when the tint moved off the instance uniform, since
+// a `source_color` uniform had Godot doing this conversion on upload.
+vec3 srgb_to_linear(vec3 c) {
+	return mix(pow((c + vec3(0.055)) / 1.055, vec3(2.4)), c / 12.92,
+			lessThan(c, vec3(0.04045)));
+}
+
+void vertex() {
+	// Per corner and constant across a cluster, so interpolation changes nothing.
+	cluster_data = debug_channel == 0 ? CUSTOM0 : debug_channel == 1 ? CUSTOM1
+			: debug_channel == 2 ? CUSTOM2 : CUSTOM3;
+}
+
+void fragment() {
+	if (color_mode == 0) {
+		// NONE: leave the material's own colour alone.
+		ALBEDO = base_color.rgb;
+	} else {
+		vec3 tint;
+		if (color_mode == 2) {
+			// Stop short of a full turn so the coarsest level does not wrap onto level 0's hue.
+			float level = cluster_data.b * 255.0;
+			tint = hsv_to_rgb(0.75 * clamp(level / max(max_level, 1.0), 0.0, 1.0),
+					saturation, value);
+		} else if (color_mode == 3) {
+			// Blue where the cluster is faithful for its size, red where it is not.
+			float error = clamp(cluster_data.a / max(max_error_fraction, 0.0001), 0.0, 1.0);
+			tint = hsv_to_rgb((1.0 - error) * 0.66, saturation, value);
+		} else {
+			tint = hsv_to_rgb(cluster_data.g, saturation, value);
+		}
+		ALBEDO = mix(base_color.rgb, srgb_to_linear(tint), tint_strength);
+	}
+
+	if (flat_shading) {
+		// VERTEX is view-space position in fragment(), so its screen-space derivatives span the
+		// triangle's plane and their cross product is the face normal. Oriented against the
+		// interpolated normal rather than assuming a winding, so it is correct either way.
+		vec3 face = normalize(cross(dFdx(VERTEX), dFdy(VERTEX)));
+		NORMAL = dot(face, NORMAL) < 0.0 ? -face : face;
+	}
+
+	ROUGHNESS = roughness_value;
+	METALLIC = 0.0;
+}
+)GODOTITE_SHADER";
+
+static const char *const GRAYBOX_CHECKER_SHADER = R"GODOTITE_SHADER(shader_type spatial;
+
+// Graybox checker, tinted by material index. Shows three things at once:
+//
+//   * UV distortion and seam tearing — in UV space the checker warps, smears or explodes exactly
+//     where a collapsed seam forced a triangle to bridge the discontinuity. This is the only view
+//     that makes `collapse_across_seams` damage directly visible rather than a number in a report.
+//   * material boundaries — the tint comes from the material index the builder writes into the
+//     debug channel (see cluster_debug.gdshader), per corner, so a cluster that MIXES materials
+//     shows the mix rather than an average.
+//   * surface structure — a regular checker reads scale and silhouette far better than flat grey.
+//
+// World space is the default because it always works; UV space needs the source mesh to have had
+// UVs, and reads as one flat cell when it did not.
+
+// 0 = world space (always valid), 1 = UV space (the seam-tearing diagnostic).
+uniform int checker_space : hint_range(0, 1) = 0;
+uniform float world_scale = 0.15;
+uniform float uv_scale = 24.0;
+uniform vec4 light_color : source_color = vec4(0.82, 0.82, 0.84, 1.0);
+uniform vec4 dark_color : source_color = vec4(0.34, 0.34, 0.37, 1.0);
+uniform float tint_strength : hint_range(0.0, 1.0) = 0.55;
+uniform float roughness_value : hint_range(0.0, 1.0) = 0.9;
+/// Per-face normals, so tessellation reads as facets. Independent of mesh format, unlike a
+/// barycentric wireframe, which is why it survives cluster meshes being indexed.
+uniform bool flat_shading = false;
+// Which custom channel, CUSTOM0–3, holds the debug data. Set by GodotiteLOD from the DAG.
+uniform int debug_channel : hint_range(0, 3) = 3;
+
+varying vec3 world_position;
+varying vec3 world_normal;
+varying vec4 vertex_color;
+
+// Hue ramp without a full HSV conversion. Golden-ratio stepping is applied to the index before this,
+// so neighbouring material indices land far apart on the wheel.
+vec3 hue_to_rgb(float hue) {
+	vec3 k = mod(vec3(5.0, 3.0, 1.0) + hue * 6.0, 6.0);
+	return clamp(min(k, 4.0 - k), 0.0, 1.0);
+}
+
+void vertex() {
+	world_position = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
+	// Taken here, in world space. NORMAL in fragment() is VIEW space, so using it to choose a
+	// world-space projection axis makes the choice rotate with the camera and the pattern swim
+	// across the surface as you look around.
+	world_normal = normalize(MODEL_NORMAL_MATRIX * NORMAL);
+	vertex_color = debug_channel == 0 ? CUSTOM0 : debug_channel == 1 ? CUSTOM1
+			: debug_channel == 2 ? CUSTOM2 : CUSTOM3;
+}
+
+float checker_at(vec2 cell) {
+	return mod(floor(cell.x) + floor(cell.y), 2.0);
+}
+
+void fragment() {
+	float checker;
+	float density;
+	if (checker_space == 1) {
+		vec2 cell = UV * uv_scale;
+		checker = checker_at(cell);
+		density = fwidth(cell.x) + fwidth(cell.y);
+	} else {
+		// Blended triplanar rather than picking one axis. A hard pick snaps discontinuously wherever
+		// the dominant axis flips, which on a displaced surface is everywhere; blending softens the
+		// transition bands instead of tearing through them.
+		vec3 weight = pow(abs(world_normal), vec3(4.0));
+		weight /= (weight.x + weight.y + weight.z);
+		vec2 cell_x = world_position.yz * world_scale;
+		vec2 cell_y = world_position.xz * world_scale;
+		vec2 cell_z = world_position.xy * world_scale;
+		checker = checker_at(cell_x) * weight.x
+				+ checker_at(cell_y) * weight.y
+				+ checker_at(cell_z) * weight.z;
+		density = (fwidth(cell_x.x) + fwidth(cell_x.y)) * weight.x
+				+ (fwidth(cell_y.x) + fwidth(cell_y.y)) * weight.y
+				+ (fwidth(cell_z.x) + fwidth(cell_z.y)) * weight.z;
+	}
+
+	vec3 albedo = mix(dark_color.rgb, light_color.rgb, checker);
+
+	// Fade to flat grey once the cells are smaller than a pixel, so distant surfaces do not turn
+	// into moire — which would otherwise read as LOD popping that is not really there.
+	albedo = mix(albedo, mix(dark_color.rgb, light_color.rgb, 0.5),
+			clamp(density - 0.5, 0.0, 1.0));
+
+	// Material index is stored normalised over 16 slots in the red channel.
+	float material_index = floor(vertex_color.r * 15.0 + 0.5);
+	vec3 tint = hue_to_rgb(fract(material_index * 0.6180339887));
+	ALBEDO = mix(albedo, albedo * tint, tint_strength);
+
+	if (flat_shading) {
+		vec3 face = normalize(cross(dFdx(VERTEX), dFdy(VERTEX)));
+		NORMAL = dot(face, NORMAL) < 0.0 ? -face : face;
+	}
+
+	ROUGHNESS = roughness_value;
+	METALLIC = 0.0;
+}
+)GODOTITE_SHADER";
+
 // --- Bindings ---
 
 void GodotiteLOD::_bind_methods() {
 	ClassDB::bind_static_method("GodotiteLOD", D_METHOD("get_global_error_threshold"), &GodotiteLOD::get_global_error_threshold);
 	ClassDB::bind_static_method("GodotiteLOD", D_METHOD("set_global_error_threshold", "value"), &GodotiteLOD::set_global_error_threshold);
 	ClassDB::bind_static_method("GodotiteLOD", D_METHOD("resolve_dag_reference", "file", "fallback_path"), &GodotiteLOD::resolve_dag_reference);
+
+	ClassDB::bind_static_method("GodotiteLOD", D_METHOD("create_cluster_debug_material"), &GodotiteLOD::create_cluster_debug_material);
+	ClassDB::bind_static_method("GodotiteLOD", D_METHOD("create_graybox_checker_material"), &GodotiteLOD::create_graybox_checker_material);
 
 	ClassDB::bind_method(D_METHOD("set_dag", "dag"), &GodotiteLOD::set_dag);
 	ClassDB::bind_method(D_METHOD("get_dag"), &GodotiteLOD::get_dag);
@@ -60,6 +274,28 @@ void GodotiteLOD::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_materials"), &GodotiteLOD::get_materials);
 	ClassDB::bind_method(D_METHOD("set_material", "material"), &GodotiteLOD::set_material);
 	ClassDB::bind_method(D_METHOD("get_material"), &GodotiteLOD::get_material);
+
+	ClassDB::bind_method(D_METHOD("set_color_mode", "mode"), &GodotiteLOD::set_color_mode);
+	ClassDB::bind_method(D_METHOD("get_color_mode"), &GodotiteLOD::get_color_mode);
+	ClassDB::bind_method(D_METHOD("set_color_saturation", "saturation"), &GodotiteLOD::set_color_saturation);
+	ClassDB::bind_method(D_METHOD("get_color_saturation"), &GodotiteLOD::get_color_saturation);
+	ClassDB::bind_method(D_METHOD("set_color_value", "value"), &GodotiteLOD::set_color_value);
+	ClassDB::bind_method(D_METHOD("get_color_value"), &GodotiteLOD::get_color_value);
+	ClassDB::bind_method(D_METHOD("set_debug_view", "view"), &GodotiteLOD::set_debug_view);
+	ClassDB::bind_method(D_METHOD("get_debug_view"), &GodotiteLOD::get_debug_view);
+	ClassDB::bind_method(D_METHOD("set_debug_level", "level"), &GodotiteLOD::set_debug_level);
+	ClassDB::bind_method(D_METHOD("get_debug_level"), &GodotiteLOD::get_debug_level);
+	ClassDB::bind_method(D_METHOD("set_debug_view_point", "point"), &GodotiteLOD::set_debug_view_point);
+	ClassDB::bind_method(D_METHOD("get_debug_view_point"), &GodotiteLOD::get_debug_view_point);
+	ClassDB::bind_method(D_METHOD("get_apply_debug_view_action"), &GodotiteLOD::get_apply_debug_view_action);
+	ClassDB::bind_method(D_METHOD("get_validate_action"), &GodotiteLOD::get_validate_action);
+	ClassDB::bind_method(D_METHOD("get_measure_action"), &GodotiteLOD::get_measure_action);
+	ClassDB::bind_method(D_METHOD("apply_debug_view"), &GodotiteLOD::apply_debug_view);
+	ClassDB::bind_method(D_METHOD("validate_dag"), &GodotiteLOD::validate_dag);
+	ClassDB::bind_method(D_METHOD("is_tool_running"), &GodotiteLOD::is_tool_running);
+	ClassDB::bind_method(D_METHOD("measure_error"), &GodotiteLOD::measure_error);
+	ClassDB::bind_method(D_METHOD("apply_cluster_colors"), &GodotiteLOD::apply_cluster_colors);
+	ClassDB::bind_method(D_METHOD("debug_view_summary"), &GodotiteLOD::debug_view_summary);
 
 	ClassDB::bind_method(D_METHOD("get_drawn_clusters"), &GodotiteLOD::get_drawn_clusters);
 	ClassDB::bind_method(D_METHOD("get_drawn_surfaces"), &GodotiteLOD::get_drawn_surfaces);
@@ -103,7 +339,28 @@ void GodotiteLOD::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "layers", PROPERTY_HINT_LAYERS_3D_RENDER), "set_layers", "get_layers");
 	ADD_PROPERTY(PropertyInfo(Variant::ARRAY, "materials", PROPERTY_HINT_ARRAY_TYPE, "Material"), "set_materials", "get_materials");
 	ADD_PROPERTY(PropertyInfo(Variant::OBJECT, "material", PROPERTY_HINT_RESOURCE_TYPE, "Material"), "set_material", "get_material");
+
+	ADD_GROUP("Debug", "");
+	ADD_PROPERTY(PropertyInfo(Variant::INT, "color_mode", PROPERTY_HINT_ENUM, "None,Cluster,Level,Error"), "set_color_mode", "get_color_mode");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "color_saturation"), "set_color_saturation", "get_color_saturation");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "color_value"), "set_color_value", "get_color_value");
+	ADD_PROPERTY(PropertyInfo(Variant::INT, "debug_view", PROPERTY_HINT_ENUM, "Cut,Level,All"), "set_debug_view", "get_debug_view");
+	ADD_PROPERTY(PropertyInfo(Variant::INT, "debug_level"), "set_debug_level", "get_debug_level");
+	ADD_PROPERTY(PropertyInfo(Variant::VECTOR3, "debug_view_point"), "set_debug_view_point", "get_debug_view_point");
+#ifdef TOOLS_ENABLED
+	ADD_PROPERTY(PropertyInfo(Variant::CALLABLE, "apply_debug_view_action", PROPERTY_HINT_TOOL_BUTTON, "Apply Debug View", PROPERTY_USAGE_EDITOR), "", "get_apply_debug_view_action");
+	ADD_PROPERTY(PropertyInfo(Variant::CALLABLE, "validate_action", PROPERTY_HINT_TOOL_BUTTON, "Validate DAG", PROPERTY_USAGE_EDITOR), "", "get_validate_action");
+	ADD_PROPERTY(PropertyInfo(Variant::CALLABLE, "measure_action", PROPERTY_HINT_TOOL_BUTTON, "Measure Error", PROPERTY_USAGE_EDITOR), "", "get_measure_action");
+#endif // TOOLS_ENABLED
 	ADD_GROUP("", "");
+
+	BIND_ENUM_CONSTANT(COLOR_MODE_NONE);
+	BIND_ENUM_CONSTANT(COLOR_MODE_CLUSTER);
+	BIND_ENUM_CONSTANT(COLOR_MODE_LEVEL);
+	BIND_ENUM_CONSTANT(COLOR_MODE_ERROR);
+	BIND_ENUM_CONSTANT(DEBUG_VIEW_CUT);
+	BIND_ENUM_CONSTANT(DEBUG_VIEW_LEVEL);
+	BIND_ENUM_CONSTANT(DEBUG_VIEW_ALL);
 
 	// Read-only stats of the last selection.
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "drawn_clusters", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_NONE), "", "get_drawn_clusters");
@@ -119,6 +376,15 @@ void GodotiteLOD::register_project_settings() {
 
 GodotiteLOD::GodotiteLOD() {
 	set_process_internal(true);
+}
+
+GodotiteLOD::~GodotiteLOD() {
+	if (_validator != nullptr) {
+		memdelete(_validator);
+	}
+	if (_measure != nullptr) {
+		memdelete(_measure);
+	}
 }
 
 // A DAG with its own file is saved as dag_file alone.
@@ -165,6 +431,16 @@ void GodotiteLOD::set_materials(const TypedArray<Material> &p_materials) {
 void GodotiteLOD::set_material(const Ref<Material> &p_material) {
 	material = p_material;
 	apply_material();
+	// A newly assigned debug material has none of its uniforms set yet, so without this the cluster
+	// view came up with the shader's own defaults (max_level and max_error_fraction at 1.0, which makes
+	// the LEVEL and ERROR views wrong) and stayed that way until something else happened to change
+	// color_mode. Assigning a material re-establishes the debug state.
+	apply_cluster_colors();
+}
+
+void GodotiteLOD::set_color_mode(ColorMode p_mode) {
+	color_mode = p_mode;
+	apply_cluster_colors();
 }
 
 // --- Error threshold ---
@@ -259,6 +535,7 @@ void GodotiteLOD::_notification(int p_what) {
 			}
 			refresh_rendering();
 			apply_material();
+			apply_cluster_colors();
 		} break;
 
 		case NOTIFICATION_INTERNAL_PROCESS: {
@@ -329,6 +606,12 @@ void GodotiteLOD::_notification(int p_what) {
 }
 
 void GodotiteLOD::_process_tick() {
+	// A running tool selects cuts of its own: nothing else may change the cut under it. It gets one
+	// bounded chunk of work per frame.
+	if (_tool_running) {
+		_tool_step();
+		return;
+	}
 	if (!auto_update) {
 		return;
 	}
@@ -349,7 +632,9 @@ void GodotiteLOD::_process_tick() {
 // editor frame for every GodotiteLOD: a still camera does no work at all, and a moving one re-cuts
 // at EDITOR_PREVIEW_HZ rather than at the editor's frame rate.
 void GodotiteLOD::_update_editor_preview() {
-	if (!editor_preview) {
+	// Any debug view other than CUT is a deliberate choice to look at something else, and silently
+	// overwriting it a few times a second would make those views unusable.
+	if (!editor_preview || debug_view != DEBUG_VIEW_CUT || _tool_running) {
 		return;
 	}
 	if (dag.is_null() || !dag->is_valid() || !is_drawn_state_ready()) {
@@ -390,7 +675,7 @@ void GodotiteLOD::refresh_rendering() {
 		if (camera != nullptr) {
 			select_cut(camera->get_global_transform().origin, screen_error_scale(camera));
 		} else {
-			select_cut(Vector3());
+			select_cut(debug_view_point);
 		}
 	}
 }
@@ -561,6 +846,22 @@ void GodotiteLOD::_hide_all() {
 	}
 }
 
+void GodotiteLOD::_set_all_visible(bool p_value) {
+	for (uint32_t i = 0; i < _visible.size(); i++) {
+		_set_cluster_visible(i, p_value);
+	}
+	_drawn_valid = false;
+}
+
+void GodotiteLOD::_show_level(int p_level) {
+	_drawn_valid = false;
+	for (int index = 0; index < dag->cluster_count; index++) {
+		if (dag->levels[index] == p_level) {
+			_set_cluster_visible(index, true);
+		}
+	}
+}
+
 // Whether anything is bound to draw a cluster. A cluster can have geometry (cluster_mesh) and still
 // not be drawable.
 bool GodotiteLOD::cluster_is_renderable(int p_index) const {
@@ -617,6 +918,7 @@ void GodotiteLOD::apply_material() {
 			rs->instance_set_surface_override_material(instance, surface, surface_material.is_valid() ? surface_material->get_rid() : RID());
 		}
 	}
+	apply_cluster_colors();
 }
 
 // --- LOD selection ---
@@ -1159,4 +1461,323 @@ Camera3D *GodotiteLOD::get_active_camera() const {
 // Whether a cluster is drawn by the current cut.
 bool GodotiteLOD::is_drawn(int p_index) const {
 	return p_index >= 0 && p_index < (int)_visible.size() && _visible[p_index] != 0;
+}
+
+// --- Debug materials ---
+
+// Cluster visualisation: a normally lit surface tinted per cluster, flat-shaded to show facets. The
+// tint comes from the debug vertex channel the builder bakes into the cluster meshes.
+Ref<ShaderMaterial> GodotiteLOD::create_cluster_debug_material() {
+	Ref<Shader> shader;
+	shader.instantiate();
+	shader->set_code(CLUSTER_DEBUG_SHADER);
+	Ref<ShaderMaterial> result;
+	result.instantiate();
+	result->set_shader(shader);
+	result->set_shader_parameter("tint_strength", 0.85);
+	result->set_shader_parameter("base_color", Color(0.8, 0.8, 0.85, 1));
+	result->set_shader_parameter("flat_shading", true);
+	result->set_shader_parameter("roughness_value", 0.85);
+	return result;
+}
+
+// Graybox checker, tinted by material index: shows UV distortion and seam tearing, material
+// boundaries and surface structure at once.
+Ref<ShaderMaterial> GodotiteLOD::create_graybox_checker_material() {
+	Ref<Shader> shader;
+	shader.instantiate();
+	shader->set_code(GRAYBOX_CHECKER_SHADER);
+	Ref<ShaderMaterial> result;
+	result.instantiate();
+	result->set_shader(shader);
+	result->set_shader_parameter("checker_space", 0);
+	result->set_shader_parameter("world_scale", 0.15);
+	result->set_shader_parameter("uv_scale", 24.0);
+	result->set_shader_parameter("light_color", Color(0.82, 0.82, 0.84, 1));
+	result->set_shader_parameter("dark_color", Color(0.34, 0.34, 0.37, 1));
+	result->set_shader_parameter("tint_strength", 0.55);
+	result->set_shader_parameter("roughness_value", 0.9);
+	result->set_shader_parameter("flat_shading", false);
+	return result;
+}
+
+// Bring the cluster debug view up to date: the view mode and the DAG's ranges onto any material that
+// reads the debug channels the builder bakes into the cluster meshes (cluster_debug.gdshader). One
+// uniform assignment on the shared material, nothing per cluster.
+void GodotiteLOD::apply_cluster_colors() {
+	if (dag.is_null() || !dag->is_valid() || (int)_visible.size() != dag->cluster_count) {
+		return;
+	}
+	_apply_debug_view_uniforms();
+}
+
+// Push the view mode onto any material that reads the baked debug channels.
+//
+// Cheap and unconditional: a material without these uniforms ignores the assignment, and setting them
+// costs nothing per cluster.
+void GodotiteLOD::_apply_debug_view_uniforms() {
+	const Vector<Ref<ShaderMaterial>> candidates = _debug_materials();
+	if (candidates.is_empty()) {
+		return;
+	}
+	int max_level = 1;
+	// The error channel is baked as a fraction of each cluster's own diameter, which is scale-free but
+	// leaves the view using a fraction of the hue range: real clusters sit far below the clamp. The
+	// DAG's largest such fraction is only knowable here, once every cluster exists, so it is passed in
+	// and the shader rescales against it.
+	double max_error_fraction = 0.0;
+	if (dag->has_consistent_arrays()) {
+		for (int index = 0; index < dag->cluster_count; index++) {
+			max_level = MAX(max_level, dag->levels[index]);
+			const double radius = dag->lod_radii[index];
+			const double error = dag->errors[index];
+			if (radius > 0.0 && !Math::is_inf(error)) {
+				max_error_fraction = MAX(max_error_fraction, MIN(error / (2.0 * radius), 1.0));
+			}
+		}
+	}
+	for (int i = 0; i < candidates.size(); i++) {
+		const Ref<ShaderMaterial> &candidate = candidates[i];
+		candidate->set_shader_parameter("color_mode", (int)color_mode);
+		candidate->set_shader_parameter("debug_channel", MAX(dag->debug_channel, 0));
+		candidate->set_shader_parameter("max_level", (double)max_level);
+		candidate->set_shader_parameter("max_error_fraction", MAX(max_error_fraction, 0.0001));
+		candidate->set_shader_parameter("saturation", color_saturation);
+		candidate->set_shader_parameter("value", color_value);
+	}
+}
+
+Vector<Ref<ShaderMaterial>> GodotiteLOD::_debug_materials() const {
+	Vector<Ref<ShaderMaterial>> found;
+	Ref<ShaderMaterial> override_material = material;
+	if (override_material.is_valid()) {
+		found.push_back(override_material);
+	}
+	for (int i = 0; i < materials.size(); i++) {
+		Ref<Material> entry = materials[i];
+		Ref<ShaderMaterial> shader_entry = entry;
+		if (shader_entry.is_valid()) {
+			found.push_back(shader_entry);
+		}
+	}
+	return found;
+}
+
+// --- Debug view ---
+
+Callable GodotiteLOD::get_apply_debug_view_action() const {
+	return Callable(this, "apply_debug_view");
+}
+
+Callable GodotiteLOD::get_validate_action() const {
+	return Callable(this, "validate_dag");
+}
+
+Callable GodotiteLOD::get_measure_action() const {
+	return Callable(this, "measure_error");
+}
+
+// One-shot visibility control, applied only when the button is pressed rather than per frame, so
+// manually toggling individual cluster meshes keeps working until the next press.
+void GodotiteLOD::apply_debug_view() {
+	if (dag.is_null() || !dag->is_valid()) {
+		WARN_PRINT("No DAG assigned. Run Regenerate on the builder first.");
+		return;
+	}
+	if (!is_drawn_state_ready()) {
+		WARN_PRINT(vformat("Godotite: %s is not bound to its DAG yet.", get_name()));
+		return;
+	}
+
+	// Use the camera's pixel scale here too. Without it the error threshold would mean pixels at runtime
+	// and error-per-unit-distance in the editor, so a value tuned in one place would be wrong in the
+	// other by a factor of several hundred.
+	Camera3D *camera = get_active_camera();
+	double error_scale = 1.0;
+	if (camera != nullptr) {
+		debug_view_point = camera->get_global_transform().origin;
+		error_scale = screen_error_scale(camera);
+	}
+
+	switch (debug_view) {
+		case DEBUG_VIEW_CUT: {
+			select_cut(debug_view_point, error_scale);
+		} break;
+		case DEBUG_VIEW_LEVEL: {
+			_set_all_visible(false);
+			_show_level(debug_level);
+		} break;
+		case DEBUG_VIEW_ALL: {
+			_set_all_visible(true);
+		} break;
+	}
+
+	static const char *const view_names[] = { "CUT", "LEVEL", "ALL" };
+	print_line(vformat("debug view %s: %s", String(view_names[CLAMP((int)debug_view, 0, 2)]), debug_view_summary()));
+}
+
+// Report what is drawn, and whether it is a valid cut.
+//
+// A valid cut means every root-to-leaf path crosses exactly ONE drawn cluster: 0 leaves a hole, 2
+// draws the same surface twice at different detail.
+//
+// Counting "leaf clusters covered" instead does NOT work here and looks convincing while being wrong.
+// Children is a dependency relation, not spatial containment: the two clusters a group splits into
+// share all of that group's children, so a leaf-based count sees every leaf twice even when those two
+// clusters together tile the region exactly once.
+String GodotiteLOD::debug_view_summary() const {
+	ERR_FAIL_COND_V(dag.is_null() || !dag->is_valid() || !dag->has_valid_child_structure(), String());
+	const int count = dag->cluster_count;
+	int drawn = 0;
+	int64_t tris = 0;
+	for (int index = 0; index < count; index++) {
+		if (is_drawn(index)) {
+			drawn++;
+			tris += dag->get_triangle_count(index);
+		}
+	}
+
+	// Clusters are ordered leaves first, so walking backwards visits every parent before its children
+	// and one pass is enough to propagate path counts.
+	LocalVector<int32_t> path_min;
+	LocalVector<int32_t> path_max;
+	path_min.resize(count);
+	path_max.resize(count);
+	for (int i = 0; i < count; i++) {
+		path_min[i] = -1;
+		path_max[i] = -1;
+	}
+	const int root_step = is_drawn(dag->root_index) ? 1 : 0;
+	path_min[dag->root_index] = root_step;
+	path_max[dag->root_index] = root_step;
+
+	for (int index = count - 1; index >= 0; index--) {
+		if (path_min[index] < 0) {
+			continue;
+		}
+		const int32_t *children = dag->child_ptr(index);
+		const int n = dag->get_child_count(index);
+		for (int k = 0; k < n; k++) {
+			const int child = children[k];
+			const int step = is_drawn(child) ? 1 : 0;
+			const int low = path_min[index] + step;
+			const int high = path_max[index] + step;
+			if (path_min[child] < 0) {
+				path_min[child] = low;
+				path_max[child] = high;
+			} else {
+				path_min[child] = MIN(path_min[child], low);
+				path_max[child] = MAX(path_max[child], high);
+			}
+		}
+	}
+
+	int lowest = 99;
+	int highest = 0;
+	for (int index = 0; index < count; index++) {
+		if (dag->is_leaf_fast(index)) {
+			lowest = MIN(lowest, MAX(path_min[index], 0));
+			highest = MAX(highest, MAX(path_max[index], 0));
+		}
+	}
+
+	String verdict = "VALID CUT";
+	if (lowest != 1 || highest != 1) {
+		verdict = vformat("BROKEN: paths cross %d..%d drawn clusters (want 1..1)", lowest, highest);
+	}
+	return vformat("%d clusters visible, %d tris, %s", drawn, (int)tris, verdict);
+}
+
+// --- Tools: Validate DAG and Measure Error ---
+//
+// Both work across several frames, so the editor keeps drawing. Each is a plain object with a step()
+// that does one bounded chunk of work; _process_tick() calls it once per frame while _tool_running.
+
+// Whether a tool may start: there is a DAG bound and drawable, and no tool is already running.
+bool GodotiteLOD::_begin_tool(const String &p_tool_name) {
+	if (dag.is_null() || !dag->is_valid()) {
+		WARN_PRINT(vformat("Godotite: %s: no DAG to check; Regenerate its builder first.", get_name()));
+		return false;
+	}
+	if (_tool_running) {
+		WARN_PRINT(vformat("Godotite: %s: %s waits for the check already running.", get_name(), p_tool_name));
+		return false;
+	}
+	if (!is_inside_tree() || !is_drawn_state_ready()) {
+		WARN_PRINT(vformat("Godotite: %s: %s needs the node in the scene tree and bound to its DAG.", get_name(), p_tool_name));
+		return false;
+	}
+	_tool_running = true;
+	_tool_started_msec = OS::get_singleton()->get_ticks_msec();
+	return true;
+}
+
+// Checks the DAG and prints the report: what the Validate DAG button does. One check per frame, with
+// a progress line before each.
+void GodotiteLOD::validate_dag() {
+	if (!_begin_tool("Validate DAG")) {
+		return;
+	}
+	godotite::log(vformat("Validate DAG: %s, %d clusters", get_name(), dag->cluster_count));
+	_validator = memnew(GodotiteValidate(this, true));
+}
+
+// Sweeps the error threshold from the active camera and prints the measured screen error against
+// triangles and draw calls: what the Measure Error button does. One threshold per frame, with a
+// progress line before each. Measures at most MEASURE_SAMPLES full-detail vertices, evenly spaced.
+//
+// Restores the threshold afterwards, but leaves a cut selected, same as Apply Debug View.
+void GodotiteLOD::measure_error() {
+	if (!_begin_tool("Measure Error")) {
+		return;
+	}
+	Camera3D *camera = get_active_camera();
+	const Vector3 point = camera != nullptr ? camera->get_global_transform().origin : debug_view_point;
+	godotite::log(vformat("Measure Error: %s, %d clusters, from %s", get_name(), dag->cluster_count,
+			camera != nullptr ? String("the camera") : String("Debug View Point")));
+	LocalVector<double> thresholds;
+	thresholds.push_back(20.0);
+	thresholds.push_back(40.0);
+	thresholds.push_back(80.0);
+	thresholds.push_back(120.0);
+	thresholds.push_back(240.0);
+	thresholds.push_back(480.0);
+	_measure = memnew(GodotiteMeasure(this, thresholds, point, MEASURE_SAMPLES));
+}
+
+// One frame's work for the running tool; prints its report and releases it when it is done.
+void GodotiteLOD::_tool_step() {
+	const char *name = "Validate DAG";
+	bool more = false;
+	String report;
+	if (_validator != nullptr) {
+		more = _validator->step();
+		if (!more) {
+			report = _validator->get_report();
+		}
+	} else if (_measure != nullptr) {
+		name = "Measure Error";
+		more = _measure->step();
+		if (!more) {
+			report = _measure->get_report();
+		}
+	}
+	if (more) {
+		return;
+	}
+	print_line(report);
+	godotite::log(vformat("%s done in %.1f s", String(name), (double)(OS::get_singleton()->get_ticks_msec() - _tool_started_msec) / 1000.0));
+	_tool_end();
+}
+
+void GodotiteLOD::_tool_end() {
+	if (_validator != nullptr) {
+		memdelete(_validator);
+		_validator = nullptr;
+	}
+	if (_measure != nullptr) {
+		memdelete(_measure);
+		_measure = nullptr;
+	}
+	_tool_running = false;
 }

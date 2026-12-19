@@ -4,6 +4,27 @@ This module ports [Godotite](https://github.com/Arkaein/godotite) 0.9.0 (MIT, ©
 from a GDScript + C# addon into a native engine module. The port is done in parallel by several
 agents; this file is the contract they all follow, so that independently written files fit together.
 
+## Status (2026-12-19)
+
+Everything in the addon is ported except the demo scene. Verified against the original addon:
+
+| Part | Verification |
+|---|---|
+| Build pipeline (`build/`, `GodotiteBuildJob`) | DAGs of the demo terrain at 0.5M / 2.1M (whole) and 8.4M (chunked, 4 cells) triangles are bit-identical to the C# build: hierarchy, errors, bounds, positions, indices, UVs, colors, custom channels. Uncompressed normals/tangents identical too; compressed ones differ by ≤ 8e-5 because Godot's own octahedral encoding changed between 4.5.1 and 4.8 (same input, plain engine, same difference). 2–3× faster than C#, ~⅓ less peak memory. |
+| Runtime (`GodotiteDAG`, `GodotiteLOD`) | Same cuts as the GDScript on every benchmark path; selection 30–80× faster. |
+| `GodotiteBuilder`, `GodotiteConverter` | Blocking build through the node; `.glb` import with *Build Lod* replaces the mesh with a `GodotiteLOD`. |
+| Validate DAG, Measure Error | Output identical, line for line, to the GDScript tools on the same DAG and view point. |
+| Editor plugin, import, export | Editor starts clean; import options match the addon's names. Export and the Tools menu items are untested. |
+
+### API differences from the addon
+
+- `GodotiteUtil.*` statics live on `GodotiteBuilder` (`GodotiteBuilder.resolve_mesh()` …); `MESH_PATH_META` is `GodotiteBuilder.get_mesh_path_meta()`.
+- `GodotiteBuilder.build_from_mesh_async()` and `build_dag()` cannot be awaited: connect to the `build_finished(built)` signal.
+- `GodotiteLOD` has no node backend: `use_rendering_server` and `create_debug_nodes` are gone, clusters are always RenderingServer instances.
+- `GodotiteLOD.ColorMode` / `DebugView` values are prefixed (`COLOR_MODE_ERROR`, `DEBUG_VIEW_CUT` …); debug materials come from `GodotiteLOD.create_cluster_debug_material()` / `create_graybox_checker_material()`.
+- `GodotiteLOD.is_tool_running()` is new (lets scripts wait for Validate / Measure).
+- Building needs no .NET.
+
 ## Sources (read-only)
 
 `SRC = C:/Users/kubat/AppData/Local/Temp/claude/s/960813194018/scratchpad/repo/godotite/addons/godotite`

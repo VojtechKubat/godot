@@ -9,4 +9,6 @@ env_godotite = env_modules.Clone()
 module_obj = []
 env_godotite.add_source_files(module_obj, "*.cpp")
 env_godotite.add_source_files(module_obj, "build/*.cpp")
+if env.editor_build:
+    env_godotite.add_source_files(module_obj, "editor/*.cpp")
 env.modules_sources += module_obj
