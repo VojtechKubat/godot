@@ -1,0 +1,1162 @@
+/**************************************************************************/
+/*  godotite_lod.cpp                                                      */
+/**************************************************************************/
+/*  Godotite module: Nanite-style cluster LOD for large static meshes.    */
+/*  Ported from Godotite (https://github.com/Arkaein/godotite),           */
+/*  Copyright (c) 2026 Matt Heinzen, MIT License.                         */
+/*  See modules/godotite/LICENSE.godotite.txt.                            */
+/**************************************************************************/
+
+#include "godotite_lod.h"
+
+#include "core/config/engine.h"
+#include "core/config/project_settings.h"
+#include "core/io/resource_loader.h"
+#include "core/io/resource_uid.h"
+#include "core/object/class_db.h"
+#include "core/os/os.h"
+#include "scene/3d/camera_3d.h"
+#include "scene/main/viewport.h"
+#include "scene/resources/3d/world_3d.h"
+#include "servers/rendering/rendering_server.h"
+
+#ifdef TOOLS_ENABLED
+#include "editor/editor_interface.h"
+#endif
+
+// Ported from godotite_lod.gd
+
+const char *const GodotiteLOD::ERROR_THRESHOLD_SETTING = "godotite/lod/error_threshold";
+double GodotiteLOD::_global_error_threshold = std::numeric_limits<double>::quiet_NaN();
+
+static constexpr double GODOTITE_INF = std::numeric_limits<double>::infinity();
+
+// --- Bindings ---
+
+void GodotiteLOD::_bind_methods() {
+	ClassDB::bind_static_method("GodotiteLOD", D_METHOD("get_global_error_threshold"), &GodotiteLOD::get_global_error_threshold);
+	ClassDB::bind_static_method("GodotiteLOD", D_METHOD("set_global_error_threshold", "value"), &GodotiteLOD::set_global_error_threshold);
+	ClassDB::bind_static_method("GodotiteLOD", D_METHOD("resolve_dag_reference", "file", "fallback_path"), &GodotiteLOD::resolve_dag_reference);
+
+	ClassDB::bind_method(D_METHOD("set_dag", "dag"), &GodotiteLOD::set_dag);
+	ClassDB::bind_method(D_METHOD("get_dag"), &GodotiteLOD::get_dag);
+	ClassDB::bind_method(D_METHOD("set_dag_file_path", "path"), &GodotiteLOD::set_dag_file_path);
+	ClassDB::bind_method(D_METHOD("get_dag_file_path"), &GodotiteLOD::get_dag_file_path);
+	ClassDB::bind_method(D_METHOD("set_dag_file", "file"), &GodotiteLOD::set_dag_file);
+	ClassDB::bind_method(D_METHOD("get_dag_file"), &GodotiteLOD::get_dag_file);
+	ClassDB::bind_method(D_METHOD("set_error_threshold", "value"), &GodotiteLOD::set_error_threshold);
+	ClassDB::bind_method(D_METHOD("get_error_threshold"), &GodotiteLOD::get_error_threshold);
+	ClassDB::bind_method(D_METHOD("set_auto_update", "enabled"), &GodotiteLOD::set_auto_update);
+	ClassDB::bind_method(D_METHOD("is_auto_update"), &GodotiteLOD::is_auto_update);
+	ClassDB::bind_method(D_METHOD("set_incremental_selection", "enabled"), &GodotiteLOD::set_incremental_selection);
+	ClassDB::bind_method(D_METHOD("is_incremental_selection"), &GodotiteLOD::is_incremental_selection);
+	ClassDB::bind_method(D_METHOD("set_draw_call_budget", "value"), &GodotiteLOD::set_draw_call_budget);
+	ClassDB::bind_method(D_METHOD("get_draw_call_budget"), &GodotiteLOD::get_draw_call_budget);
+	ClassDB::bind_method(D_METHOD("set_editor_preview", "enabled"), &GodotiteLOD::set_editor_preview);
+	ClassDB::bind_method(D_METHOD("is_editor_preview"), &GodotiteLOD::is_editor_preview);
+	ClassDB::bind_method(D_METHOD("set_layers", "layers"), &GodotiteLOD::set_layers);
+	ClassDB::bind_method(D_METHOD("get_layers"), &GodotiteLOD::get_layers);
+	ClassDB::bind_method(D_METHOD("set_materials", "materials"), &GodotiteLOD::set_materials);
+	ClassDB::bind_method(D_METHOD("get_materials"), &GodotiteLOD::get_materials);
+	ClassDB::bind_method(D_METHOD("set_material", "material"), &GodotiteLOD::set_material);
+	ClassDB::bind_method(D_METHOD("get_material"), &GodotiteLOD::get_material);
+
+	ClassDB::bind_method(D_METHOD("get_drawn_clusters"), &GodotiteLOD::get_drawn_clusters);
+	ClassDB::bind_method(D_METHOD("get_drawn_surfaces"), &GodotiteLOD::get_drawn_surfaces);
+	ClassDB::bind_method(D_METHOD("get_drawn_triangles"), &GodotiteLOD::get_drawn_triangles);
+	ClassDB::bind_method(D_METHOD("get_last_visited"), &GodotiteLOD::get_last_visited);
+	ClassDB::bind_method(D_METHOD("get_last_select_usec"), &GodotiteLOD::get_last_select_usec);
+
+	ClassDB::bind_method(D_METHOD("effective_error_threshold"), &GodotiteLOD::effective_error_threshold);
+	ClassDB::bind_method(D_METHOD("resolved_dag_path"), &GodotiteLOD::resolved_dag_path);
+	ClassDB::bind_method(D_METHOD("is_dag_missing"), &GodotiteLOD::is_dag_missing);
+	ClassDB::bind_method(D_METHOD("missing_dag_message"), &GodotiteLOD::missing_dag_message);
+	ClassDB::bind_method(D_METHOD("refresh_rendering"), &GodotiteLOD::refresh_rendering);
+	ClassDB::bind_method(D_METHOD("clear_rendering"), &GodotiteLOD::clear_rendering);
+	ClassDB::bind_method(D_METHOD("is_drawn_state_ready"), &GodotiteLOD::is_drawn_state_ready);
+	ClassDB::bind_method(D_METHOD("cluster_is_renderable", "index"), &GodotiteLOD::cluster_is_renderable);
+	ClassDB::bind_method(D_METHOD("cluster_mesh", "index"), &GodotiteLOD::cluster_mesh);
+	ClassDB::bind_method(D_METHOD("apply_material"), &GodotiteLOD::apply_material);
+	ClassDB::bind_method(D_METHOD("projected_error", "index", "view_point"), &GodotiteLOD::projected_error);
+	ClassDB::bind_method(D_METHOD("projected_parent_error", "index", "view_point"), &GodotiteLOD::projected_parent_error);
+	ClassDB::bind_method(D_METHOD("select_cut", "view_point", "error_scale"), &GodotiteLOD::select_cut, DEFVAL(1.0));
+	ClassDB::bind_method(D_METHOD("select_cut_incremental", "view_point", "error_scale"), &GodotiteLOD::select_cut_incremental, DEFVAL(1.0));
+	ClassDB::bind_method(D_METHOD("select_cut_flat", "view_point", "error_scale"), &GodotiteLOD::select_cut_flat, DEFVAL(1.0));
+	ClassDB::bind_method(D_METHOD("select_cut_for_camera", "camera"), &GodotiteLOD::select_cut_for_camera);
+	ClassDB::bind_method(D_METHOD("screen_error_scale", "camera"), &GodotiteLOD::screen_error_scale);
+	ClassDB::bind_method(D_METHOD("get_active_camera"), &GodotiteLOD::get_active_camera);
+	ClassDB::bind_method(D_METHOD("full_detail_triangles"), &GodotiteLOD::full_detail_triangles);
+	ClassDB::bind_method(D_METHOD("is_drawn", "index"), &GodotiteLOD::is_drawn);
+
+	ADD_PROPERTY(PropertyInfo(Variant::OBJECT, "dag", PROPERTY_HINT_RESOURCE_TYPE, "GodotiteDAG"), "set_dag", "get_dag");
+	ADD_PROPERTY(PropertyInfo(Variant::STRING, "dag_file_path", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_STORAGE), "set_dag_file_path", "get_dag_file_path");
+	ADD_PROPERTY(PropertyInfo(Variant::STRING, "dag_file", PROPERTY_HINT_FILE, "*.res"), "set_dag_file", "get_dag_file");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "error_threshold", PROPERTY_HINT_RANGE, "0,100,0.1,or_greater"), "set_error_threshold", "get_error_threshold");
+
+	ADD_GROUP("Selection", "");
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "auto_update"), "set_auto_update", "is_auto_update");
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "incremental_selection"), "set_incremental_selection", "is_incremental_selection");
+	ADD_PROPERTY(PropertyInfo(Variant::INT, "draw_call_budget"), "set_draw_call_budget", "get_draw_call_budget");
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "editor_preview"), "set_editor_preview", "is_editor_preview");
+
+	ADD_GROUP("Rendering", "");
+	ADD_PROPERTY(PropertyInfo(Variant::INT, "layers", PROPERTY_HINT_LAYERS_3D_RENDER), "set_layers", "get_layers");
+	ADD_PROPERTY(PropertyInfo(Variant::ARRAY, "materials", PROPERTY_HINT_ARRAY_TYPE, "Material"), "set_materials", "get_materials");
+	ADD_PROPERTY(PropertyInfo(Variant::OBJECT, "material", PROPERTY_HINT_RESOURCE_TYPE, "Material"), "set_material", "get_material");
+	ADD_GROUP("", "");
+
+	// Read-only stats of the last selection.
+	ADD_PROPERTY(PropertyInfo(Variant::INT, "drawn_clusters", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_NONE), "", "get_drawn_clusters");
+	ADD_PROPERTY(PropertyInfo(Variant::INT, "drawn_surfaces", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_NONE), "", "get_drawn_surfaces");
+	ADD_PROPERTY(PropertyInfo(Variant::INT, "drawn_triangles", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_NONE), "", "get_drawn_triangles");
+	ADD_PROPERTY(PropertyInfo(Variant::INT, "last_visited", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_NONE), "", "get_last_visited");
+	ADD_PROPERTY(PropertyInfo(Variant::INT, "last_select_usec", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_NONE), "", "get_last_select_usec");
+}
+
+void GodotiteLOD::register_project_settings() {
+	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, ERROR_THRESHOLD_SETTING, PROPERTY_HINT_RANGE, "0,100,0.1,or_greater"), DEFAULT_ERROR_THRESHOLD);
+}
+
+GodotiteLOD::GodotiteLOD() {
+	set_process_internal(true);
+}
+
+// A DAG with its own file is saved as dag_file alone.
+void GodotiteLOD::_validate_property(PropertyInfo &p_property) const {
+	if (p_property.name == "dag" && !dag_file.is_empty()) {
+		p_property.usage &= ~PROPERTY_USAGE_STORAGE;
+	}
+}
+
+// --- Properties ---
+
+void GodotiteLOD::set_dag(const Ref<GodotiteDAG> &p_dag) {
+	dag = p_dag;
+	// A DAG with its own file is referred to by dag_file, so the scene does not depend on the file
+	// existing: missing, the node warns instead of the scene failing to load.
+	if (dag.is_valid() && dag->get_path().begins_with("res://") && !dag->get_path().contains("::")) {
+		String path = dag->get_path();
+		ResourceUID::ID uid = ResourceLoader::get_resource_uid(path);
+		dag_file_path = path;
+		set_dag_file(uid != ResourceUID::INVALID_ID ? ResourceUID::get_singleton()->id_to_text(uid) : path);
+	} else if (dag.is_valid()) {
+		dag_file_path = "";
+		set_dag_file("");
+	}
+	update_configuration_warnings();
+}
+
+void GodotiteLOD::set_dag_file(const String &p_file) {
+	dag_file = p_file;
+	_load_dag_file();
+	update_configuration_warnings();
+}
+
+void GodotiteLOD::set_layers(uint32_t p_layers) {
+	layers = p_layers;
+	_apply_layers();
+}
+
+void GodotiteLOD::set_materials(const TypedArray<Material> &p_materials) {
+	materials = p_materials;
+	apply_material();
+}
+
+void GodotiteLOD::set_material(const Ref<Material> &p_material) {
+	material = p_material;
+	apply_material();
+}
+
+// --- Error threshold ---
+
+// The error threshold every node without its own uses: the project setting, or the value given to
+// set_global_error_threshold().
+double GodotiteLOD::get_global_error_threshold() {
+	if (!Math::is_nan(_global_error_threshold)) {
+		return _global_error_threshold;
+	}
+	ProjectSettings *settings = ProjectSettings::get_singleton();
+	if (!settings) {
+		return DEFAULT_ERROR_THRESHOLD;
+	}
+	return settings->get_setting(ERROR_THRESHOLD_SETTING, DEFAULT_ERROR_THRESHOLD);
+}
+
+// Sets the error threshold of every node without its own, for this run only (the project setting is
+// left alone). Takes effect on the next selection.
+void GodotiteLOD::set_global_error_threshold(double p_value) {
+	_global_error_threshold = p_value;
+}
+
+double GodotiteLOD::effective_error_threshold() const {
+	return error_threshold > 0.0 ? error_threshold : get_global_error_threshold();
+}
+
+PackedStringArray GodotiteLOD::get_configuration_warnings() const {
+	PackedStringArray warnings = Node3D::get_configuration_warnings();
+	if (dag.is_null() && !dag_file.is_empty()) {
+		warnings.push_back(missing_dag_message());
+	} else if (dag.is_null()) {
+		warnings.push_back("No DAG to draw. Build one with a GodotiteBuilder (Regenerate), or import a mesh with Build Lod ticked in the Import dock.");
+	} else if (!dag->format_problem().is_empty()) {
+		warnings.push_back("The DAG cannot be drawn. " + dag->format_problem());
+	}
+	return warnings;
+}
+
+// --- DAG file ---
+
+// The path dag_file refers to: the file its UID names, or the last path it was found at when the UID
+// is unknown. Empty when there is no file reference.
+String GodotiteLOD::resolved_dag_path() const {
+	return resolve_dag_reference(dag_file, dag_file_path);
+}
+
+String GodotiteLOD::resolve_dag_reference(const String &p_file, const String &p_fallback_path) {
+	if (p_file.begins_with("uid://")) {
+		ResourceUID *uids = ResourceUID::get_singleton();
+		ResourceUID::ID id = uids->text_to_id(p_file);
+		if (id != ResourceUID::INVALID_ID && uids->has_id(id)) {
+			return uids->get_id_path(id);
+		}
+		return p_fallback_path;
+	}
+	return p_file;
+}
+
+bool GodotiteLOD::is_dag_missing() const {
+	return !dag_file.is_empty() && !ResourceLoader::exists(resolved_dag_path());
+}
+
+String GodotiteLOD::missing_dag_message() const {
+	return vformat("DAG file missing (%s). Press Regenerate on the GodotiteBuilder that makes it, or run Project > Tools > Godotite: Rebuild Missing DAGs.", resolved_dag_path());
+}
+
+// Loads the file dag_file refers to, unless it is the DAG already held. A missing file leaves the
+// DAG unset, and the configuration warning says so.
+void GodotiteLOD::_load_dag_file() {
+	if (dag_file.is_empty()) {
+		return;
+	}
+	String path = resolved_dag_path();
+	if (dag.is_valid() && dag->get_path() == path) {
+		return;
+	}
+	if (path.is_empty() || !ResourceLoader::exists(path)) {
+		return;
+	}
+	Ref<GodotiteDAG> loaded = ResourceLoader::load(path);
+	set_dag(loaded);
+}
+
+// --- Lifecycle ---
+
+void GodotiteLOD::_notification(int p_what) {
+	switch (p_what) {
+		case NOTIFICATION_READY: {
+			if (dag.is_null() && !dag_file.is_empty()) {
+				WARN_PRINT(vformat("Godotite: %s: %s", get_name(), missing_dag_message()));
+			}
+			refresh_rendering();
+			apply_material();
+		} break;
+
+		case NOTIFICATION_INTERNAL_PROCESS: {
+			_process_tick();
+		} break;
+
+		case NOTIFICATION_TRANSFORM_CHANGED: {
+			RenderingServer *rs = RenderingServer::get_singleton();
+			if (rs && !_instances.is_empty()) {
+				Transform3D xform = get_global_transform();
+				for (uint32_t i = 0; i < _instances.size(); i++) {
+					if (_instances[i].is_valid()) {
+						rs->instance_set_transform(_instances[i], xform);
+					}
+				}
+			}
+		} break;
+
+		case NOTIFICATION_VISIBILITY_CHANGED: {
+			// Hiding the GodotiteLOD node hid its children automatically. Server instances have no
+			// such parent, so the tree's answer has to be folded into each one by hand.
+			_tree_visible = is_visible_in_tree();
+			RenderingServer *rs = RenderingServer::get_singleton();
+			if (rs) {
+				for (uint32_t i = 0; i < _instances.size(); i++) {
+					if (_instances[i].is_valid()) {
+						rs->instance_set_visible(_instances[i], _tree_visible && i < _visible.size() && _visible[i] != 0);
+					}
+				}
+			}
+		} break;
+
+		case NOTIFICATION_EXIT_TREE: {
+			// Detach from the scenario rather than free: leaving them attached would keep drawing
+			// clusters for a node that is no longer in the scene.
+			RenderingServer *rs = RenderingServer::get_singleton();
+			if (rs) {
+				for (uint32_t i = 0; i < _instances.size(); i++) {
+					if (_instances[i].is_valid()) {
+						rs->instance_set_scenario(_instances[i], RID());
+					}
+				}
+			}
+		} break;
+
+		case NOTIFICATION_ENTER_TREE: {
+			if (_instances.is_empty()) {
+				break;
+			}
+			Ref<World3D> world = get_world_3d();
+			RenderingServer *rs = RenderingServer::get_singleton();
+			if (world.is_valid() && rs) {
+				Transform3D xform = get_global_transform();
+				for (uint32_t i = 0; i < _instances.size(); i++) {
+					if (_instances[i].is_valid()) {
+						rs->instance_set_scenario(_instances[i], world->get_scenario());
+						// The node may have moved while it was out of the tree.
+						rs->instance_set_transform(_instances[i], xform);
+					}
+				}
+			}
+		} break;
+
+		case NOTIFICATION_PREDELETE: {
+			_free_instances();
+		} break;
+	}
+}
+
+void GodotiteLOD::_process_tick() {
+	if (!auto_update) {
+		return;
+	}
+	if (Engine::get_singleton()->is_editor_hint()) {
+		_update_editor_preview();
+		return;
+	}
+	Camera3D *camera = get_active_camera();
+	if (camera != nullptr) {
+		select_cut_for_camera(camera);
+	}
+}
+
+// Re-select the cut as the editor viewport camera moves.
+//
+// Without this the editor holds whichever cut was chosen when the scene loaded, forever, which
+// reads as broken geometry when flying in. Throttled on two conditions, because this runs on every
+// editor frame for every GodotiteLOD: a still camera does no work at all, and a moving one re-cuts
+// at EDITOR_PREVIEW_HZ rather than at the editor's frame rate.
+void GodotiteLOD::_update_editor_preview() {
+	if (!editor_preview) {
+		return;
+	}
+	if (dag.is_null() || !dag->is_valid() || !is_drawn_state_ready()) {
+		return;
+	}
+	Camera3D *camera = get_active_camera();
+	if (camera == nullptr) {
+		return;
+	}
+	Transform3D camera_transform = camera->get_global_transform();
+	if (camera_transform.is_equal_approx(_editor_camera)) {
+		return;
+	}
+	uint64_t now = OS::get_singleton()->get_ticks_usec();
+	if (now < _editor_next_usec) {
+		return;
+	}
+	_editor_camera = camera_transform;
+	_editor_next_usec = now + 1000000 / EDITOR_PREVIEW_HZ;
+	select_cut_for_camera(camera);
+}
+
+// Bind to the DAG and bring rendering up. Public because the builder assigns `dag` AFTER adding
+// this node to the tree: _ready() has already run by then, against a null DAG. Safe to call
+// repeatedly: adoption frees whatever it allocated last time.
+void GodotiteLOD::refresh_rendering() {
+	// An unreadable format draws nothing (is_valid() is false), so say why rather than stay blank.
+	if (dag.is_valid() && !dag->format_problem().is_empty()) {
+		ERR_PRINT(vformat("Godotite: %s cannot draw its DAG. %s", get_name(), dag->format_problem()));
+	}
+	_bind_dag();
+	_adopt_rendering_server();
+
+	// Pick a cut immediately in the editor, or nothing is drawn there at all: every server instance
+	// starts hidden, and _process() only re-cuts when the viewport camera moves.
+	if (Engine::get_singleton()->is_editor_hint() && dag.is_valid() && dag->is_valid()) {
+		Camera3D *camera = get_active_camera();
+		if (camera != nullptr) {
+			select_cut(camera->get_global_transform().origin, screen_error_scale(camera));
+		} else {
+			select_cut(Vector3());
+		}
+	}
+}
+
+// Forget the drawn DAG before a new one is set: frees its server instances. The builder calls it
+// before it publishes a new DAG to this node.
+void GodotiteLOD::clear_rendering() {
+	_free_instances();
+}
+
+void GodotiteLOD::_free_instances() {
+	RenderingServer *rs = RenderingServer::get_singleton();
+	if (rs) {
+		for (uint32_t i = 0; i < _instances.size(); i++) {
+			if (_instances[i].is_valid()) {
+				rs->free_rid(_instances[i]);
+			}
+		}
+	}
+	_instances.clear();
+	_meshes.clear();
+}
+
+void GodotiteLOD::_apply_layers() {
+	RenderingServer *rs = RenderingServer::get_singleton();
+	if (!rs) {
+		return;
+	}
+	for (uint32_t i = 0; i < _instances.size(); i++) {
+		if (_instances[i].is_valid()) {
+			rs->instance_set_layer_mask(_instances[i], layers);
+		}
+	}
+}
+
+// Whether binding has produced a usable visibility model. A cut cannot be selected before this is
+// true: the visibility array is sized by binding.
+bool GodotiteLOD::is_drawn_state_ready() const {
+	return dag.is_valid() && dag->is_valid() && (int)_visible.size() == dag->cluster_count;
+}
+
+// Selection also needs the DAG's arrays to be consistent, which is checked when it is bound.
+bool GodotiteLOD::_selectable() const {
+	return is_drawn_state_ready();
+}
+
+// Bind to the DAG: size the visibility model and derive the parent map. A DAG whose child structure
+// is corrupt is refused (nothing is drawn) rather than indexed out of bounds.
+void GodotiteLOD::_bind_dag() {
+	_drawn.clear();
+	_drawn_valid = false;
+	_full_detail_triangles = -1;
+	_visible.clear();
+	_parent_offsets.clear();
+	_parent_list.clear();
+	_slack.clear();
+	_slack_floor = 0.0;
+	_pending_travel = 0.0;
+	_cut_order.clear();
+	_cut_pos.clear();
+	_cut_snapshot.clear();
+	_visit_stamp.clear();
+	_visit_generation = 0;
+	if (dag.is_null() || !dag->is_valid()) {
+		return;
+	}
+	if (!dag->has_valid_child_structure()) {
+		ERR_PRINT(vformat("Godotite: %s: the DAG's arrays are inconsistent (sizes or child indices out of range); it will not be drawn.", get_name()));
+		return;
+	}
+	const int count = dag->cluster_count;
+	_visible.resize(count);
+	_cut_pos.resize(count);
+	_visit_stamp.resize(count);
+	for (int i = 0; i < count; i++) {
+		_visible[i] = 0;
+		_cut_pos[i] = -1;
+		_visit_stamp[i] = 0;
+	}
+	_build_parent_map();
+}
+
+// Reverse of children_of(): for each cluster, the clusters of the group it was folded into, as CSR
+// arrays. O(edges). Within a cluster the parents come in ascending index order, which is the order
+// the GDScript appended them in.
+void GodotiteLOD::_build_parent_map() {
+	const GodotiteDAG *d = dag.ptr();
+	const int count = d->cluster_count;
+	_parent_offsets.resize(count + 1);
+	for (int i = 0; i <= count; i++) {
+		_parent_offsets[i] = 0;
+	}
+	for (int parent = 0; parent < count; parent++) {
+		const int32_t *children = d->child_ptr(parent);
+		const int n = d->get_child_count(parent);
+		for (int k = 0; k < n; k++) {
+			_parent_offsets[children[k] + 1]++;
+		}
+	}
+	for (int i = 0; i < count; i++) {
+		_parent_offsets[i + 1] += _parent_offsets[i];
+	}
+	_parent_list.resize(_parent_offsets[count]);
+	LocalVector<int32_t> cursor;
+	cursor.resize(count);
+	for (int i = 0; i < count; i++) {
+		cursor[i] = _parent_offsets[i];
+	}
+	for (int parent = 0; parent < count; parent++) {
+		const int32_t *children = d->child_ptr(parent);
+		const int n = d->get_child_count(parent);
+		for (int k = 0; k < n; k++) {
+			_parent_list[cursor[children[k]]++] = parent;
+		}
+	}
+}
+
+// Move every cluster mesh onto the RenderingServer. Driven by the DAG alone. Cluster nodes never
+// carried a transform of their own, so every instance sits at this node's global transform.
+void GodotiteLOD::_adopt_rendering_server() {
+	Ref<World3D> world = get_world_3d();
+	if (world.is_null() || dag.is_null() || !dag->is_valid()) {
+		return;
+	}
+	RenderingServer *rs = RenderingServer::get_singleton();
+	ERR_FAIL_NULL(rs);
+
+	_free_instances();
+	const int count = dag->cluster_count;
+	_instances.resize(count);
+	_meshes.resize(count);
+	const Transform3D xform = get_global_transform();
+
+	for (int index = 0; index < count; index++) {
+		Ref<Mesh> mesh = cluster_mesh(index);
+		if (mesh.is_null()) {
+			_instances[index] = RID();
+			continue;
+		}
+		// Keeps the ArrayMesh alive for as long as its instance uses it.
+		_meshes[index] = mesh;
+		RID instance = rs->instance_create();
+		rs->instance_set_base(instance, mesh->get_rid());
+		rs->instance_set_scenario(instance, world->get_scenario());
+		rs->instance_set_transform(instance, xform);
+		rs->instance_set_visible(instance, index < (int)_visible.size() && _visible[index] != 0);
+		rs->instance_set_layer_mask(instance, layers);
+		_instances[index] = instance;
+	}
+
+	// A Node3D child tracked this node's transform for free. Server instances do not, so ask to be
+	// told when it moves.
+	set_notify_transform(true);
+	_tree_visible = is_visible_in_tree();
+}
+
+// The one place cluster visibility changes.
+void GodotiteLOD::_set_cluster_visible(int p_index, bool p_value) {
+	_visible[p_index] = p_value ? 1 : 0;
+	if (p_index < (int)_instances.size() && _instances[p_index].is_valid()) {
+		RenderingServer::get_singleton()->instance_set_visible(_instances[p_index], p_value && _tree_visible);
+	}
+}
+
+void GodotiteLOD::_hide_all() {
+	for (uint32_t i = 0; i < _visible.size(); i++) {
+		_set_cluster_visible(i, false);
+	}
+}
+
+// Whether anything is bound to draw a cluster. A cluster can have geometry (cluster_mesh) and still
+// not be drawable.
+bool GodotiteLOD::cluster_is_renderable(int p_index) const {
+	return p_index >= 0 && p_index < (int)_instances.size() && _instances[p_index].is_valid();
+}
+
+// The mesh drawn for a cluster. The DAG owns the geometry, so it answers first.
+Ref<Mesh> GodotiteLOD::cluster_mesh(int p_index) const {
+	if (dag.is_valid() && p_index >= 0 && p_index < dag->meshes.size()) {
+		Ref<Mesh> mesh = Ref<Mesh>(dag->meshes[p_index]);
+		if (mesh.is_valid()) {
+			return mesh;
+		}
+	}
+	if (p_index >= 0 && p_index < (int)_meshes.size()) {
+		return _meshes[p_index];
+	}
+	return Ref<Mesh>();
+}
+
+// Gives every cluster surface its material: Material if set, otherwise its entry in Materials.
+// Called when either property is set; call it after changing a material inside Materials.
+void GodotiteLOD::apply_material() {
+	if (dag.is_null()) {
+		return;
+	}
+	RenderingServer *rs = RenderingServer::get_singleton();
+	if (!rs) {
+		return;
+	}
+	const int visible_count = (int)_visible.size();
+	for (int index = 0; index < visible_count; index++) {
+		if (index >= (int)_instances.size() || !_instances[index].is_valid()) {
+			continue;
+		}
+		RID instance = _instances[index];
+
+		// An override wins over everything, which is what makes debug materials work unchanged.
+		rs->instance_geometry_set_material_override(instance, material.is_valid() ? material->get_rid() : RID());
+		if (material.is_valid()) {
+			continue;
+		}
+
+		// Otherwise bind the real material to each surface by its source material index. The DAG is
+		// the authority on surface count.
+		int surface_count = 0;
+		const int32_t *surface_materials = dag->surface_materials_ptr(index, surface_count);
+		for (int surface = 0; surface < surface_count; surface++) {
+			int source_index = surface_materials[surface];
+			Ref<Material> surface_material;
+			if (source_index >= 0 && source_index < materials.size()) {
+				surface_material = Ref<Material>(materials[source_index]);
+			}
+			rs->instance_set_surface_override_material(instance, surface, surface_material.is_valid() ? surface_material->get_rid() : RID());
+		}
+	}
+}
+
+// --- LOD selection ---
+
+// Lower bound on the distance from `view_point` to geometry lying in the shell between `inner` and
+// `outer` radius of `center`.
+//
+// Outside the shell this is the old ball test. Inside the hollow core it is `inner - distance`: a
+// viewer at the centre of a planet is a full inner-radius away from its surface, where a ball bound
+// reports zero and drives projected error to infinity, pinning the selector to the finest levels.
+// A lower bound is the safe form: it can only overstate projected error and refine too much.
+// (Computed in double, like GDScript's float.)
+double GodotiteLOD::_shell_distance(const Vector3 &p_view_point, const Vector3 &p_center, double p_outer, double p_inner) const {
+	double distance = p_view_point.distance_to(p_center);
+	return MAX(MAX(distance - p_outer, p_inner - distance), MIN_PROJECTION_DISTANCE);
+}
+
+double GodotiteLOD::_projected_error(const GodotiteDAG *p_dag, int p_index, const Vector3 &p_view_point) const {
+	double error = p_dag->errors.ptr()[p_index];
+	if (Math::is_inf(error)) {
+		return GODOTITE_INF;
+	}
+	return error / _shell_distance(p_view_point, p_dag->lod_centers.ptr()[p_index], p_dag->lod_radii.ptr()[p_index], p_dag->inner_radius_of(p_index));
+}
+
+double GodotiteLOD::_projected_parent_error(const GodotiteDAG *p_dag, int p_index, const Vector3 &p_view_point) const {
+	double error = p_dag->parent_errors.ptr()[p_index];
+	if (Math::is_inf(error)) {
+		return GODOTITE_INF;
+	}
+	return error / _shell_distance(p_view_point, p_dag->parent_centers.ptr()[p_index], p_dag->parent_radii.ptr()[p_index], p_dag->parent_inner_radius_of(p_index));
+}
+
+// Projected error of the cluster itself: how wrong it looks from view_point (in this node's local
+// space, because the DAG's centres and radii are local to the mesh they were built from).
+double GodotiteLOD::projected_error(int p_index, const Vector3 &p_view_point) const {
+	ERR_FAIL_COND_V(dag.is_null() || !dag->is_valid() || !dag->has_consistent_arrays(), 0.0);
+	ERR_FAIL_INDEX_V(p_index, dag->cluster_count, 0.0);
+	return _projected_error(dag.ptr(), p_index, p_view_point);
+}
+
+double GodotiteLOD::projected_parent_error(int p_index, const Vector3 &p_view_point) const {
+	ERR_FAIL_COND_V(dag.is_null() || !dag->is_valid() || !dag->has_consistent_arrays(), 0.0);
+	ERR_FAIL_INDEX_V(p_index, dag->cluster_count, 0.0);
+	return _projected_parent_error(dag.ptr(), p_index, p_view_point);
+}
+
+// Select the cut by descending from the root and stopping as soon as a cluster is accurate enough.
+//
+// Cost is proportional to the size of the cut, not to the size of the DAG.
+//
+// Pruning at a drawn cluster is exact: a child's parent_error IS its parent's own error (same
+// group, same value, same sphere), so once `proj(error) <= threshold` holds for a cluster, the
+// "parent too coarse" test fails for every child, and monotonic error extends that to the subtree.
+// The DAG's shared children are safe for the same reason: the two clusters a group splits into
+// carry identical error and bounds, so they always decide alike, and `visited` dedupes.
+//
+// select_cut_flat() is the reference implementation and must always agree with this.
+void GodotiteLOD::select_cut(const Vector3 &p_view_point, double p_error_scale) {
+	if (!_selectable()) {
+		return;
+	}
+	const GodotiteDAG *d = dag.ptr();
+	_threshold = effective_error_threshold();
+
+	// Clear only what was drawn last frame. Hiding all N clusters would put the O(N) cost straight
+	// back in, and the cut barely changes between frames.
+	if (_drawn_valid) {
+		for (uint32_t i = 0; i < _drawn.size(); i++) {
+			_set_cluster_visible(_drawn[i], false);
+		}
+	} else {
+		_hide_all();
+		_drawn_valid = true;
+	}
+	const uint64_t start_usec = OS::get_singleton()->get_ticks_usec();
+	_drawn.clear();
+	drawn_clusters = 0;
+	drawn_surfaces = 0;
+	drawn_triangles = 0;
+
+	// Errors and bounds are in local space, so the view point has to come with them.
+	const Vector3 local_view = to_local(p_view_point);
+
+	// A full descent leaves no slack behind, so the next incremental pass has to do real work rather
+	// than trust a floor left over from a different cut. The per-cluster slack values are stale too
+	// (the GDScript kept them, so members of a new cut could skip their first test); clearing the array
+	// retires them all at the next incremental pass.
+	_slack_floor = 0.0;
+	_pending_travel = 0.0;
+	_slack.clear();
+
+	// Generation-stamped "visited" marks: no per-call clearing of an N-sized array.
+	_visit_generation++;
+	if (_visit_generation == 0) {
+		for (uint32_t i = 0; i < _visit_stamp.size(); i++) {
+			_visit_stamp[i] = 0;
+		}
+		_visit_generation = 1;
+	}
+
+	_stack.clear();
+	_stack.push_back(d->root_index);
+	last_visited = 0;
+	while (!_stack.is_empty()) {
+		const int index = _stack[_stack.size() - 1];
+		_stack.resize(_stack.size() - 1);
+		if (_visit_stamp[index] == _visit_generation) {
+			continue;
+		}
+		_visit_stamp[index] = _visit_generation;
+		last_visited++;
+
+		// A leaf is the finest geometry available, so it is drawn whatever its error says.
+		if (d->is_leaf_fast(index) || _projected_error(d, index, local_view) * p_error_scale <= _threshold) {
+			_set_cluster_visible(index, true);
+			_drawn.push_back(index);
+			drawn_clusters++;
+			drawn_surfaces += MAX(d->get_surface_count(index), 1);
+			drawn_triangles += d->get_triangle_count(index);
+			continue;
+		}
+
+		const int32_t *children = d->child_ptr(index);
+		const int n = d->get_child_count(index);
+		for (int k = 0; k < n; k++) {
+			_stack.push_back(children[k]);
+		}
+	}
+
+	last_select_usec = (int64_t)(OS::get_singleton()->get_ticks_usec() - start_usec);
+}
+
+// Insertion-ordered set operations for the incremental cut. The GDScript used a Dictionary, which
+// iterates in insertion order (erase + re-insert moves a key to the end), and the refine/merge
+// passes are written against that order, so it is reproduced exactly.
+void GodotiteLOD::_cut_add(int p_index) {
+	if (_cut_pos[p_index] >= 0) {
+		return; // Re-assigning an existing key keeps its place.
+	}
+	_cut_pos[p_index] = (int32_t)_cut_order.size();
+	_cut_order.push_back(p_index);
+}
+
+void GodotiteLOD::_cut_erase(int p_index) {
+	int32_t pos = _cut_pos[p_index];
+	if (pos < 0) {
+		return;
+	}
+	_cut_order[pos] = -1; // Tombstone.
+	_cut_pos[p_index] = -1;
+}
+
+// The equivalent of Dictionary.keys(): a copy of the members in order, safe to iterate while the
+// set changes.
+void GodotiteLOD::_cut_take_snapshot() {
+	_cut_snapshot.clear();
+	for (uint32_t i = 0; i < _cut_order.size(); i++) {
+		if (_cut_order[i] >= 0) {
+			_cut_snapshot.push_back(_cut_order[i]);
+		}
+	}
+}
+
+void GodotiteLOD::_cut_clear() {
+	for (uint32_t i = 0; i < _cut_order.size(); i++) {
+		if (_cut_order[i] >= 0) {
+			_cut_pos[_cut_order[i]] = -1;
+		}
+	}
+	_cut_order.clear();
+}
+
+// Update the existing cut in place instead of rebuilding it from the root.
+//
+// The premise, measured before this was written: the cut barely changes between frames (1.0% to
+// 4.7% of the cut flips per frame), while the descent costs O(visited), growing with the mesh.
+// Working from the cut makes the per-frame cost proportional to what actually changed.
+//
+// Two moves, applied until nothing changes:
+//   * refine a drawn cluster that has become too coarse, replacing it with its children;
+//   * merge a whole group back into the coarser clusters it came from.
+//
+// Merging is all-or-nothing per group: drawing half a group's coarse form alongside half its fine
+// form is the overlapping-geometry bug. A merge is only taken when every child of the parent group
+// is currently drawn. Must agree exactly with select_cut().
+void GodotiteLOD::select_cut_incremental(const Vector3 &p_view_point, double p_error_scale) {
+	if (!_selectable()) {
+		return;
+	}
+	const GodotiteDAG *d = dag.ptr();
+	const int count = d->cluster_count;
+	_threshold = effective_error_threshold();
+	// No usable cut to update: nothing drawn, or something changed visibility behind our back.
+	if (!_drawn_valid || _drawn.is_empty() || (int)_parent_offsets.size() != count + 1) {
+		select_cut(p_view_point, p_error_scale);
+		return;
+	}
+
+	const uint64_t start_usec = OS::get_singleton()->get_ticks_usec();
+	const Vector3 local_view = to_local(p_view_point);
+
+	// Slack is measured against a fixed threshold and projection, so a change to either retires every
+	// stored value at once.
+	if ((int)_slack.size() != count || _threshold != _last_threshold || p_error_scale != _last_scale) {
+		_slack.resize(count);
+		for (int i = 0; i < count; i++) {
+			_slack[i] = NEEDS_RETEST;
+		}
+		_last_threshold = _threshold;
+		_last_scale = p_error_scale;
+		_last_view = local_view;
+		_slack_floor = 0.0;
+		_pending_travel = 0.0;
+	}
+
+	const double moved = local_view.distance_to(_last_view);
+	_last_view = local_view;
+
+	// Nothing can have changed yet, so do not look.
+	//
+	// Slack is how far the view point may move before one cluster's decision could flip, and shell
+	// distance is 1-Lipschitz in the view point, so the SMALLEST slack in the cut is a distance the
+	// camera can travel with provably nothing to do. Travel is banked while the floor holds, and spent
+	// against every member the moment it does not. (Decrementing only the floor on a skipped frame is
+	// what broke this once: the per-cluster slacks kept stale values, and when the floor expired the
+	// refine pass saw everyone in credit and froze the cut permanently.)
+	_pending_travel += moved;
+	_slack_floor -= moved;
+	if (_slack_floor > 0.0) {
+		last_visited = 0;
+		last_select_usec = (int64_t)(OS::get_singleton()->get_ticks_usec() - start_usec);
+		return;
+	}
+
+	_cut_clear();
+	for (uint32_t i = 0; i < _drawn.size(); i++) {
+		_cut_add(_drawn[i]);
+	}
+
+	// One subtraction per member spends ALL the travel banked since the last pass, not just this
+	// frame's, so a cluster's budget reflects every metre the camera has moved.
+	for (uint32_t i = 0; i < _cut_order.size(); i++) {
+		const int index = _cut_order[i];
+		if (_slack[index] != NEEDS_RETEST) {
+			_slack[index] = (float)((double)_slack[index] - _pending_travel);
+			if (_slack[index] <= 0.0f) {
+				_slack[index] = NEEDS_RETEST;
+			}
+		}
+	}
+	_pending_travel = 0.0;
+
+	last_visited = 0;
+	// Bounded because every refine moves strictly down the DAG and every merge strictly up, but a
+	// cap keeps a mistake from hanging the frame rather than showing up as a wrong cut.
+	for (int iteration = 0; iteration < MAX_INCREMENTAL_PASSES; iteration++) {
+		bool changed = false;
+
+		// Refine: a drawn cluster whose own error no longer fits is replaced by its children.
+		_cut_take_snapshot();
+		for (uint32_t s = 0; s < _cut_snapshot.size(); s++) {
+			const int index = _cut_snapshot[s];
+			if (d->is_leaf_fast(index) || _slack[index] != NEEDS_RETEST) {
+				continue;
+			}
+			last_visited++;
+			if (_projected_error(d, index, local_view) * p_error_scale <= _threshold) {
+				continue;
+			}
+			_cut_erase(index);
+			const int32_t *children = d->child_ptr(index);
+			const int n = d->get_child_count(index);
+			for (int k = 0; k < n; k++) {
+				_cut_add(children[k]);
+				_slack[children[k]] = NEEDS_RETEST;
+			}
+			changed = true;
+		}
+
+		// Merge: a group whose coarser form now fits is folded back up.
+		_cut_take_snapshot();
+		for (uint32_t s = 0; s < _cut_snapshot.size(); s++) {
+			const int index = _cut_snapshot[s];
+			if (!_cut_has(index) || _slack[index] != NEEDS_RETEST) {
+				continue; // Already removed as a sibling, or not near a threshold yet.
+			}
+			const int32_t *parents = _parent_list.ptr() + _parent_offsets[index];
+			const int parent_count = _parent_offsets[index + 1] - _parent_offsets[index];
+			for (int pi = 0; pi < parent_count; pi++) {
+				const int parent = parents[pi];
+				last_visited++;
+				if (_projected_error(d, parent, local_view) * p_error_scale > _threshold) {
+					continue;
+				}
+				const int32_t *siblings = d->child_ptr(parent);
+				const int sibling_count = d->get_child_count(parent);
+				bool complete = sibling_count > 0;
+				for (int k = 0; k < sibling_count; k++) {
+					if (!_cut_has(siblings[k])) {
+						complete = false;
+						break;
+					}
+				}
+				if (!complete) {
+					continue;
+				}
+				for (int k = 0; k < sibling_count; k++) {
+					_cut_erase(siblings[k]);
+				}
+				// Every cluster the parent group produced, so the group stays whole.
+				const int first = siblings[0];
+				const int32_t *group = _parent_list.ptr() + _parent_offsets[first];
+				const int group_count = _parent_offsets[first + 1] - _parent_offsets[first];
+				for (int g = 0; g < group_count; g++) {
+					_cut_add(group[g]);
+					_slack[group[g]] = NEEDS_RETEST;
+				}
+				changed = true;
+				break;
+			}
+		}
+
+		if (!changed) {
+			break;
+		}
+	}
+
+	// Recharge every member that was evaluated this frame with the camera travel it can absorb before
+	// its decision could change again, and remember the smallest: that is how long the whole cut can
+	// be left alone.
+	_slack_floor = GODOTITE_INF;
+	for (uint32_t i = 0; i < _cut_order.size(); i++) {
+		const int index = _cut_order[i];
+		if (index < 0) {
+			continue;
+		}
+		if (_slack[index] == NEEDS_RETEST) {
+			_slack[index] = (float)_decision_slack(index, local_view, p_error_scale);
+		}
+		_slack_floor = MIN(_slack_floor, (double)_slack[index]);
+	}
+	if (Math::is_inf(_slack_floor)) {
+		_slack_floor = 0.0;
+	}
+
+	// Apply the difference only. Touching every cluster here would put back the O(N) cost that the
+	// incremental update exists to avoid.
+	for (uint32_t i = 0; i < _drawn.size(); i++) {
+		if (!_cut_has(_drawn[i])) {
+			_set_cluster_visible(_drawn[i], false);
+		}
+	}
+	_drawn.clear();
+	drawn_clusters = 0;
+	drawn_surfaces = 0;
+	drawn_triangles = 0;
+	for (uint32_t i = 0; i < _cut_order.size(); i++) {
+		const int index = _cut_order[i];
+		if (index < 0) {
+			continue;
+		}
+		if (!is_drawn(index)) {
+			_set_cluster_visible(index, true);
+		}
+		_drawn.push_back(index);
+		drawn_clusters++;
+		drawn_surfaces += MAX(d->get_surface_count(index), 1);
+		drawn_triangles += d->get_triangle_count(index);
+	}
+	_cut_clear();
+
+	last_select_usec = (int64_t)(OS::get_singleton()->get_ticks_usec() - start_usec);
+}
+
+// How far the view point may move before this drawn cluster could stop being the right choice.
+//
+// A cluster is drawn while its own error fits and its parent's does not, and each of those is a
+// comparison on the same shell distance `d`:
+//
+//     own fits        <=>  d >= error * scale / threshold
+//     parent too big  <=>  d <  parent_error * scale / threshold
+//
+// so the cluster is correct for `d` anywhere inside that band, and the slack is simply how far `d`
+// sits from the nearer edge. Because `d` is 1-Lipschitz in the view point, camera travel converts
+// one-for-one into distance change, and no motion smaller than the slack can flip the decision.
+// The root has an infinite parent error and so no upper edge.
+double GodotiteLOD::_decision_slack(int p_index, const Vector3 &p_local_view, double p_error_scale) const {
+	if (_threshold <= 0.0 || p_error_scale <= 0.0) {
+		return 0.0;
+	}
+	const GodotiteDAG *d = dag.ptr();
+	const double distance = _shell_distance(p_local_view, d->lod_centers.ptr()[p_index], d->lod_radii.ptr()[p_index], d->inner_radius_of(p_index));
+
+	// A leaf is drawn however large its error is, so its lower edge does not exist.
+	double slack = GODOTITE_INF;
+	if (!d->is_leaf_fast(p_index)) {
+		slack = distance - (double)d->errors.ptr()[p_index] * p_error_scale / _threshold;
+	}
+
+	const double parent_error = d->parent_errors.ptr()[p_index];
+	if (!Math::is_inf(parent_error)) {
+		const double parent_distance = _shell_distance(p_local_view, d->parent_centers.ptr()[p_index], d->parent_radii.ptr()[p_index], d->parent_inner_radius_of(p_index));
+		slack = MIN(slack, parent_error * p_error_scale / _threshold - parent_distance);
+	}
+
+	// Never hand back a negative or infinite budget: the first means it should have flipped already,
+	// the second would freeze the cluster forever.
+	return CLAMP(slack, 0.0, 1e9);
+}
+
+// Total triangles if every leaf were drawn, i.e. the source mesh. Cached on first use.
+int64_t GodotiteLOD::full_detail_triangles() {
+	ERR_FAIL_COND_V(dag.is_null() || !dag->is_valid() || !dag->has_consistent_arrays(), 0);
+	if (_full_detail_triangles < 0) {
+		_full_detail_triangles = 0;
+		for (int index = 0; index < dag->cluster_count; index++) {
+			if (dag->is_leaf_fast(index)) {
+				_full_detail_triangles += dag->get_triangle_count(index);
+			}
+		}
+	}
+	return _full_detail_triangles;
+}
+
+// Reference implementation of the same selection, testing every cluster independently with no
+// traversal: draw when the parent is too coarse and this cluster is accurate enough. O(clusters).
+// Kept because two independent selectors that must agree is a much stronger check than either alone.
+void GodotiteLOD::select_cut_flat(const Vector3 &p_view_point, double p_error_scale) {
+	if (!_selectable()) {
+		return;
+	}
+	const GodotiteDAG *d = dag.ptr();
+	_threshold = effective_error_threshold();
+	_drawn_valid = false;
+	const Vector3 local_view = to_local(p_view_point);
+	for (int index = 0; index < d->cluster_count; index++) {
+		const bool parent_too_coarse = _projected_parent_error(d, index, local_view) * p_error_scale > _threshold;
+		const bool accurate_enough = _projected_error(d, index, local_view) * p_error_scale <= _threshold;
+		_set_cluster_visible(index, parent_too_coarse && accurate_enough);
+	}
+}
+
+// Select against a camera, with error in pixels of screen error.
+//
+// Frustum skipping was tried here and removed: skipping does not avoid the work, it defers it. The
+// cut goes stale while the camera moves, and every skipped node pays in full on the frame it comes
+// back into view. It was also largely redundant: a node that is off screen is usually far away, so
+// its slack is large, so the slack floor already skips it for many frames.
+void GodotiteLOD::select_cut_for_camera(Camera3D *p_camera) {
+	ERR_FAIL_NULL(p_camera);
+	const double error_scale = screen_error_scale(p_camera) * _budget_scale;
+	if (incremental_selection) {
+		select_cut_incremental(p_camera->get_global_transform().origin, error_scale);
+	} else {
+		select_cut(p_camera->get_global_transform().origin, error_scale);
+	}
+	_update_budget_scale();
+}
+
+// Steer the effective threshold toward the draw-call budget, one frame at a time.
+//
+// Asymmetric on purpose: pull back hard when over budget so a spike is corrected quickly, and creep
+// back toward full detail slowly so the cut does not oscillate around the limit. Proportional, not
+// a fixed rate: big fixed steps make LODs flip while the camera moves, small ones take forever to
+// settle once it stops. Surfaces are close to LINEAR in the threshold scale, so `target / average`
+// is a direct estimate of the correction needed, and the gain is how much of it to take per frame.
+// The wide deadband keeps the controller idle most of the time: every frame it moves the threshold
+// it drags the LOD boundary across clusters independently of camera motion.
+void GodotiteLOD::_update_budget_scale() {
+	if (draw_call_budget <= 0) {
+		_budget_scale = 1.0;
+		_budget_average = 0.0;
+		return;
+	}
+
+	// React to a smoothed surface count rather than this frame's, so transient spikes do not move a
+	// threshold that applies to the whole mesh.
+	if (_budget_average <= 0.0) {
+		_budget_average = (double)drawn_surfaces;
+	} else {
+		_budget_average += ((double)drawn_surfaces - _budget_average) / BUDGET_SMOOTHING_FRAMES;
+	}
+
+	// Aim at the MIDDLE of the deadband rather than at the budget itself, so a correction ends
+	// comfortably inside the band and the controller genuinely idles.
+	const double target = draw_call_budget * (1.0 + BUDGET_DEADBAND) * 0.5;
+	const bool over = _budget_average > draw_call_budget;
+	const bool under = _budget_average < draw_call_budget * BUDGET_DEADBAND;
+
+	if (over || under) {
+		double correction = Math::pow(target / MAX(_budget_average, 1.0), BUDGET_GAIN);
+		correction = CLAMP(correction, 1.0 - BUDGET_MAX_STEP, 1.0 + BUDGET_MAX_STEP);
+		_budget_scale = CLAMP(_budget_scale * correction, BUDGET_SCALE_FLOOR, 1.0);
+	}
+
+	if (over) {
+		// Pinned at the floor and STILL over: raising the threshold has stopped buying anything, so
+		// the budget cannot be met and silently missing it would be worse than saying so (the expected
+		// state with the camera inside a closed mesh). Latched, so it is said once per episode.
+		if (_budget_scale <= BUDGET_SCALE_FLOOR && !_budget_exhausted) {
+			_budget_exhausted = true;
+			WARN_PRINT(vformat("%s: draw_call_budget %d cannot be met - %d surfaces at the coarsest selection available. Inside a closed mesh the threshold has little effect.", get_name(), draw_call_budget, (int)drawn_surfaces));
+		}
+	} else if (under) {
+		_budget_exhausted = false;
+	}
+}
+
+// Pixels of screen error per unit of projected error, for this camera.
+double GodotiteLOD::screen_error_scale(Camera3D *p_camera) const {
+	ERR_FAIL_NULL_V(p_camera, 1.0);
+	Viewport *viewport = p_camera->get_viewport();
+	if (viewport == nullptr) {
+		return 1.0;
+	}
+	double height = viewport->get_visible_rect().size.y;
+	return height / (2.0 * Math::tan(Math::deg_to_rad((double)p_camera->get_fov()) * 0.5));
+}
+
+// The camera to select against: the editor viewport camera at edit time, the active scene camera
+// at runtime.
+Camera3D *GodotiteLOD::get_active_camera() const {
+	if (Engine::get_singleton()->is_editor_hint()) {
+#ifdef TOOLS_ENABLED
+		EditorInterface *editor_interface = EditorInterface::get_singleton();
+		if (editor_interface == nullptr) {
+			return nullptr;
+		}
+		SubViewport *editor_viewport = editor_interface->get_editor_viewport_3d(0);
+		return editor_viewport != nullptr ? editor_viewport->get_camera_3d() : nullptr;
+#else
+		return nullptr;
+#endif
+	}
+	Viewport *viewport = get_viewport();
+	return viewport != nullptr ? viewport->get_camera_3d() : nullptr;
+}
+
+// Whether a cluster is drawn by the current cut.
+bool GodotiteLOD::is_drawn(int p_index) const {
+	return p_index >= 0 && p_index < (int)_visible.size() && _visible[p_index] != 0;
+}
