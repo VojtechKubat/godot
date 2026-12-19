@@ -44,7 +44,9 @@ mouse wheel free-flight speed, R back to the path, H hide the HUD, F1 help, F12 
 
 After `--`: `--preset=small|medium|large` skips the start menu, `--benchmark` runs the benchmark and
 quits (`--bench-seconds=N` per configuration, `--bench-configs=0,1,0,1` picks and orders them), `--autotest=<abs dir>` saves screenshots of the main
-states and prints their stats, `--profile[=geometry]` prints where a frame's CPU time goes.
+states and prints their stats (`--autotest-camera=x,y,z,pitch,yaw` places the camera,
+`--autotest-states=01,05` picks states, `--autotest-set=key=value;shader:uniform=value` changes
+settings first), `--profile[=geometry]` prints where a frame's CPU time goes.
 
 ## Files
 

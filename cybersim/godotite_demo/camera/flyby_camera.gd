@@ -243,6 +243,16 @@ func _set_autopilot(value: bool, blend: bool) -> void:
 	autopilot_changed.emit(_autopilot)
 
 
+## Leaves the autopilot and puts the camera at `pos`, looking along pitch and yaw (degrees).
+func place(pos: Vector3, pitch_deg: float, yaw_deg: float) -> void:
+	_set_autopilot(false, false)
+	_pitch = deg_to_rad(pitch_deg)
+	_yaw = deg_to_rad(yaw_deg)
+	_roll = 0.0
+	_vel = Vector3.ZERO
+	transform = Transform3D(Basis.from_euler(Vector3(_pitch, _yaw, 0.0)), pos)
+
+
 func _begin_blend() -> void:
 	var best: float = INF
 	var best_i: int = 0

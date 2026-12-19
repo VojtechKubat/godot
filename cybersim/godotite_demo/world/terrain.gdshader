@@ -36,20 +36,82 @@ float hash13(vec3 p3) {
 	return fract((p3.x + p3.y) * p3.z);
 }
 
+// PCG hash (Jarzynski & Olano 2020).
+uint pcg(uint v) {
+	uint state = v * 747796405u + 2891336453u;
+	uint word = ((state >> ((state >> 28u) + 4u)) ^ state) * 277803737u;
+	return (word >> 22u) ^ word;
+}
+
+// Value of a lattice point in [0, 1). Integer arithmetic is exact, so the neighbouring cells that
+// share a lattice point always get the same value. A float hash such as hash13() does not
+// guarantee that: the compiler may evaluate hash13(i + 1.0) and hash13(i') in a different order of
+// operations, and the bump mapping's screen-space derivatives turn the tiny step at the cell
+// border into a visible line.
+float lattice(ivec3 c) {
+	return float(pcg(uint(c.x) + pcg(uint(c.y) + pcg(uint(c.z)))) >> 8u) * (1.0 / 16777216.0);
+}
+
 float vnoise(vec3 p) {
-	vec3 i = floor(p);
-	vec3 f = fract(p);
+	vec3 fl = floor(p);
+	ivec3 i = ivec3(fl);
+	vec3 f = p - fl;
 	f = f * f * (3.0 - 2.0 * f);
-	float a = hash13(i);
-	float b = hash13(i + vec3(1.0, 0.0, 0.0));
-	float c = hash13(i + vec3(0.0, 1.0, 0.0));
-	float d = hash13(i + vec3(1.0, 1.0, 0.0));
-	float e = hash13(i + vec3(0.0, 0.0, 1.0));
-	float g = hash13(i + vec3(1.0, 0.0, 1.0));
-	float h = hash13(i + vec3(0.0, 1.0, 1.0));
-	float k = hash13(i + vec3(1.0, 1.0, 1.0));
+	float a = lattice(i);
+	float b = lattice(i + ivec3(1, 0, 0));
+	float c = lattice(i + ivec3(0, 1, 0));
+	float d = lattice(i + ivec3(1, 1, 0));
+	float e = lattice(i + ivec3(0, 0, 1));
+	float g = lattice(i + ivec3(1, 0, 1));
+	float h = lattice(i + ivec3(0, 1, 1));
+	float k = lattice(i + ivec3(1, 1, 1));
 	return mix(mix(mix(a, b, f.x), mix(c, d, f.x), f.y),
 			mix(mix(e, g, f.x), mix(h, k, f.x), f.y), f.z);
+}
+
+// Value noise and its gradient: vec4(value, d/dx, d/dy, d/dz).
+vec4 vnoise_d(vec3 p) {
+	vec3 fl = floor(p);
+	ivec3 i = ivec3(fl);
+	vec3 f = p - fl;
+	vec3 u = f * f * (3.0 - 2.0 * f);
+	vec3 du = 6.0 * f * (1.0 - f);
+	float a = lattice(i);
+	float b = lattice(i + ivec3(1, 0, 0));
+	float c = lattice(i + ivec3(0, 1, 0));
+	float d = lattice(i + ivec3(1, 1, 0));
+	float e = lattice(i + ivec3(0, 0, 1));
+	float g = lattice(i + ivec3(1, 0, 1));
+	float h = lattice(i + ivec3(0, 1, 1));
+	float k = lattice(i + ivec3(1, 1, 1));
+	float k1 = b - a;
+	float k2 = c - a;
+	float k3 = e - a;
+	float k4 = a - b - c + d;
+	float k5 = a - c - e + h;
+	float k6 = a - b - e + g;
+	float k7 = -a + b + c - d + e - g - h + k;
+	float v = a + k1 * u.x + k2 * u.y + k3 * u.z + k4 * u.x * u.y + k5 * u.y * u.z + k6 * u.z * u.x
+			+ k7 * u.x * u.y * u.z;
+	vec3 grad = du * vec3(k1 + k4 * u.y + k6 * u.z + k7 * u.y * u.z,
+			k2 + k5 * u.z + k4 * u.x + k7 * u.z * u.x,
+			k3 + k6 * u.x + k5 * u.y + k7 * u.x * u.y);
+	return vec4(v, grad);
+}
+
+// fbm3() and its gradient with respect to p.
+vec4 fbm3_d(vec3 p) {
+	vec4 s = vec4(0.0);
+	float a = 0.5;
+	float freq = 1.0;
+	for (int i = 0; i < 3; i++) {
+		vec4 n = vnoise_d(p);
+		s += a * vec4(n.x, n.yzw * freq);
+		p = p * 2.03 + vec3(17.1, 5.3, 9.7);
+		freq *= 2.03;
+		a *= 0.5;
+	}
+	return s / 0.875;
 }
 
 float fbm3(vec3 p) {
@@ -92,7 +154,8 @@ void fragment() {
 
 	// Large and medium scale variation (3D value noise, consistent on every orientation).
 	float n1 = fbm3(p * 0.006 + 3.7);
-	float n2 = fbm3(p * 0.045 + 11.3);
+	vec4 n2_d = fbm3_d(p * 0.045 + 11.3);
+	float n2 = n2_d.x;
 	float fine_fade = 1.0 - smoothstep(25.0, 120.0, dist);
 	float n3 = mix(0.5, vnoise(p * 0.9) * 0.6 + vnoise(p * 2.3) * 0.4, fine_fade);
 
@@ -179,17 +242,17 @@ void fragment() {
 		vec3 face = normalize(cross(dFdx(VERTEX), dFdy(VERTEX)));
 		NORMAL = dot(face, NORMAL) < 0.0 ? -face : face;
 	} else if (bump_strength > 0.0) {
-		// Derivative bump mapping (Mikkelsen): a cheap noise height field perturbs the normal.
+		// Bump mapping from the analytic gradient of a noise height field. Screen-space derivatives
+		// (dFdx/dFdy) would be simpler, but they are unreliable where the terrain is seen edge-on,
+		// along ridge silhouettes, and left dark dots there.
 		float rockiness = material_kind == 1 ? 1.0 : smoothstep(0.17, 0.35, slope);
-		float bump_h = (fbm3(p * 1.7) - 0.5) * 0.9 * (0.25 + 0.75 * rockiness) * fine_fade
-				+ (n2 - 0.5) * 0.8;
-		vec3 dpdx = dFdx(VERTEX);
-		vec3 dpdy = dFdy(VERTEX);
-		vec3 r1 = cross(dpdy, NORMAL);
-		vec3 r2 = cross(NORMAL, dpdx);
-		float det = dot(dpdx, r1);
-		vec3 grad = sign(det) * (dFdx(bump_h) * r1 + dFdy(bump_h) * r2);
-		NORMAL = normalize(abs(det) * NORMAL - bump_strength * grad);
+		vec4 fine_d = fbm3_d(p * 1.7);
+		vec3 grad = fine_d.yzw * (1.7 * 0.9 * (0.25 + 0.75 * rockiness) * fine_fade)
+				+ n2_d.yzw * (0.045 * 0.8);
+		// Only the part of the gradient along the surface tilts the normal.
+		vec3 surf_grad = grad - n * dot(n, grad);
+		vec3 bumped = normalize(n - bump_strength * surf_grad);
+		NORMAL = normalize((VIEW_MATRIX * vec4(bumped, 0.0)).xyz);
 	}
 	AO = mix(0.78, 1.0, smoothstep(0.1, 0.7, n2 * 0.6 + n3 * 0.4 + up * 0.3));
 }

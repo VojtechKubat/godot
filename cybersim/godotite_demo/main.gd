@@ -11,6 +11,9 @@ extends Node3D
 ##   --bench-seconds=N             measured seconds per benchmark configuration (default 20)
 ##   --bench-configs=0,1,0,1       run these configurations (indices) in this order
 ##   --autotest=<abs dir>          take screenshots of several states into <dir>, print stats, quit
+##   --autotest-camera=x,y,z,p,y   camera position and pitch/yaw (degrees) for the screenshots
+##   --autotest-states=01,07       only the states whose names start with these
+##   --autotest-set=k=v;shader:k=v change settings or terrain shader uniforms before the screenshots
 ##   --profile[=geometry]          fly for a few seconds, print where the CPU time of a frame goes, quit
 
 const GEOMETRY_LOD := 0
@@ -908,6 +911,35 @@ func _run_autotest() -> void:
 	set_setting("autopilot_speed", float(_args.get("autotest-speed", "60")))
 	await _wait_seconds(float(_args.get("autotest-warmup", "4")))
 	set_setting("autopilot_speed", 0.0)
+	# --autotest-camera=x,y,z,pitch,yaw puts the camera there instead.
+	if _args.has("autotest-camera"):
+		var c := String(_args["autotest-camera"]).split_floats(",")
+		if c.size() >= 5:
+			camera.place(Vector3(c[0], c[1], c[2]), c[3], c[4])
+			if hud.has_method("set_setting_value"):
+				hud.set_setting_value("autopilot", false)
+			settings.autopilot = false
+	# --autotest-set=key=value;key=value changes settings first; "shader:" keys set a uniform of
+	# every terrain and rock material.
+	if _args.has("autotest-set"):
+		for pair in String(_args["autotest-set"]).split(";", false):
+			var kv := pair.split("=")
+			if kv.size() != 2:
+				continue
+			var v: Variant = str_to_var(kv[1])
+			if kv[0].begins_with("shader:"):
+				for m in lod_materials + plain_materials:
+					m.set_shader_parameter(kv[0].trim_prefix("shader:"), v)
+			else:
+				set_setting(kv[0], v)
+	# --autotest-states=01,07 takes only the states whose names start with these.
+	if _args.has("autotest-states"):
+		var wanted := String(_args["autotest-states"]).split(",")
+		states = states.filter(func(st: Dictionary) -> bool:
+			for w in wanted:
+				if String(st.name).begins_with(w):
+					return true
+			return false)
 	for state: Dictionary in states:
 		for key: String in state.set:
 			set_setting(key, state.set[key])
