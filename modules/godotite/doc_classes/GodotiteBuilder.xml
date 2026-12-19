@@ -144,7 +144,7 @@
 			How costly changes to the custom vertex channels (CUSTOM0-3) are while simplifying: for example material blend weights, where a change moves a visible border. At [code]1[/code], swapping a value completely across an edge costs about as much as moving the surface by that edge's length. [code]0[/code] ignores them.
 		</member>
 		<member name="dag_path" type="String" setter="set_dag_path" getter="get_dag_path" default="&quot;&quot;">
-			The file the DAG is saved to. Leave it empty: the first build names a new file in the project's DAG folder (the [code]godotite/build/dag_folder[/code] project setting, Project Settings > Godotite > Build > DAG Folder), after the scene, the LOD node and the DAG's UID. Later builds overwrite the file the [member output] already uses, wherever it has been moved since, so moving or renaming files breaks nothing. Set a path to choose the file yourself.
+			The file the DAG is saved to. Leave it empty: the first build names a new file in the project's DAG folder (the [code]godotite/build/dag_folder[/code] project setting, Project Settings &gt; Godotite &gt; Build &gt; DAG Folder), after the scene, the LOD node and the DAG's UID. Later builds overwrite the file the [member output] already uses, wherever it has been moved since, so moving or renaming files breaks nothing. Set a path to choose the file yourself.
 		</member>
 		<member name="drop_component_fraction" type="float" setter="set_drop_component_fraction" getter="get_drop_component_fraction" default="0.25">
 			The largest piece that may be dropped, as a share of its group's size. A dropped piece's size is added to its cluster's error, so it only vanishes where it would be under the error threshold anyway.

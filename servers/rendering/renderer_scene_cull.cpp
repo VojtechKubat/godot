@@ -1355,6 +1355,32 @@ void RendererSceneCull::instance_geometry_set_flag(RID p_instance, RSE::Instance
 				}
 			}
 		} break;
+		case RSE::INSTANCE_FLAG_FAR_SHADOW_CACHE_ONLY:
+		case RSE::INSTANCE_FLAG_SKIP_FAR_SHADOW_CACHE: {
+			const bool only = p_flags == RSE::INSTANCE_FLAG_FAR_SHADOW_CACHE_ONLY;
+			bool &value = only ? instance->far_shadow_cache_only : instance->skip_far_shadow_cache;
+			if (value == p_enabled) {
+				return;
+			}
+			// A caster may leave a kept cascade (checked with the old flags) or enter one (with the new ones).
+			const bool far_cache_caster = ((1 << instance->base_type) & RSE::INSTANCE_GEOMETRY_MASK) && instance->base_data && instance->scenario && instance->visible && static_cast<InstanceGeometryData *>(instance->base_data)->can_cast_shadows;
+			if (far_cache_caster) {
+				_directional_shadow_far_cache_caster_changed(instance, instance->transformed_aabb);
+			}
+			value = p_enabled;
+			if (instance->scenario && instance->array_index >= 0) {
+				InstanceData &idata = instance->scenario->instance_data[instance->array_index];
+				const uint32_t bit = only ? InstanceData::FLAG_FAR_SHADOW_CACHE_ONLY : InstanceData::FLAG_SKIP_FAR_SHADOW_CACHE;
+				if (p_enabled) {
+					idata.flags |= bit;
+				} else {
+					idata.flags &= ~bit;
+				}
+			}
+			if (far_cache_caster) {
+				_directional_shadow_far_cache_caster_changed(instance, instance->transformed_aabb);
+			}
+		} break;
 		default: {
 		}
 	}
@@ -1892,6 +1918,12 @@ void RendererSceneCull::_update_instance(Instance *p_instance) const {
 		if (p_instance->ignore_all_culling) {
 			idata.flags |= InstanceData::FLAG_IGNORE_ALL_CULLING;
 		}
+		if (p_instance->far_shadow_cache_only) {
+			idata.flags |= InstanceData::FLAG_FAR_SHADOW_CACHE_ONLY;
+		}
+		if (p_instance->skip_far_shadow_cache) {
+			idata.flags |= InstanceData::FLAG_SKIP_FAR_SHADOW_CACHE;
+		}
 
 		p_instance->scenario->instance_data.push_back(idata);
 		p_instance->scenario->instance_aabbs.push_back(InstanceBounds(p_instance->transformed_aabb));
@@ -2199,7 +2231,8 @@ void RendererSceneCull::_update_instance_lightmap_captures(Instance *p_instance)
 
 void RendererSceneCull::_directional_shadow_far_cache_caster_changed(const Instance *p_instance, const AABB &p_aabb) const {
 	const Scenario *scenario = p_instance->scenario;
-	if (!scenario) {
+	if (!scenario || p_instance->skip_far_shadow_cache) {
+		// Instances which never cast into a kept cascade cannot make it stale.
 		return;
 	}
 
@@ -2685,7 +2718,7 @@ bool RendererSceneCull::_light_instance_update_shadow(Instance *p_instance, cons
 					for (int j = 0; j < (int)instance_shadow_cull_result.size(); j++) {
 						Instance *instance = instance_shadow_cull_result[j];
 						const bool is_inactive_particle = (instance->base_type == RSE::INSTANCE_PARTICLES) && RSG::particles_storage->particles_is_inactive(instance->base);
-						if (!instance->visible || !((1 << instance->base_type) & RSE::INSTANCE_GEOMETRY_MASK) || !static_cast<InstanceGeometryData *>(instance->base_data)->can_cast_shadows || !(p_visible_layers & instance->layer_mask & RSG::light_storage->light_get_shadow_caster_mask(p_instance->base)) || is_inactive_particle) {
+						if (!instance->visible || !((1 << instance->base_type) & RSE::INSTANCE_GEOMETRY_MASK) || !static_cast<InstanceGeometryData *>(instance->base_data)->can_cast_shadows || instance->far_shadow_cache_only || !(p_visible_layers & instance->layer_mask & RSG::light_storage->light_get_shadow_caster_mask(p_instance->base)) || is_inactive_particle) {
 							continue;
 						} else {
 							if (static_cast<InstanceGeometryData *>(instance->base_data)->material_is_animated) {
@@ -2769,7 +2802,7 @@ bool RendererSceneCull::_light_instance_update_shadow(Instance *p_instance, cons
 					for (int j = 0; j < (int)instance_shadow_cull_result.size(); j++) {
 						Instance *instance = instance_shadow_cull_result[j];
 						const bool is_inactive_particle = (instance->base_type == RSE::INSTANCE_PARTICLES) && RSG::particles_storage->particles_is_inactive(instance->base);
-						if (!instance->visible || !((1 << instance->base_type) & RSE::INSTANCE_GEOMETRY_MASK) || !static_cast<InstanceGeometryData *>(instance->base_data)->can_cast_shadows || !(p_visible_layers & instance->layer_mask & RSG::light_storage->light_get_shadow_caster_mask(p_instance->base)) || is_inactive_particle) {
+						if (!instance->visible || !((1 << instance->base_type) & RSE::INSTANCE_GEOMETRY_MASK) || !static_cast<InstanceGeometryData *>(instance->base_data)->can_cast_shadows || instance->far_shadow_cache_only || !(p_visible_layers & instance->layer_mask & RSG::light_storage->light_get_shadow_caster_mask(p_instance->base)) || is_inactive_particle) {
 							continue;
 						} else {
 							if (static_cast<InstanceGeometryData *>(instance->base_data)->material_is_animated) {
@@ -2838,7 +2871,7 @@ bool RendererSceneCull::_light_instance_update_shadow(Instance *p_instance, cons
 			for (int j = 0; j < (int)instance_shadow_cull_result.size(); j++) {
 				Instance *instance = instance_shadow_cull_result[j];
 				const bool is_inactive_particle = (instance->base_type == RSE::INSTANCE_PARTICLES) && RSG::particles_storage->particles_is_inactive(instance->base);
-				if (!instance->visible || !((1 << instance->base_type) & RSE::INSTANCE_GEOMETRY_MASK) || !static_cast<InstanceGeometryData *>(instance->base_data)->can_cast_shadows || !(p_visible_layers & instance->layer_mask & RSG::light_storage->light_get_shadow_caster_mask(p_instance->base)) || is_inactive_particle) {
+				if (!instance->visible || !((1 << instance->base_type) & RSE::INSTANCE_GEOMETRY_MASK) || !static_cast<InstanceGeometryData *>(instance->base_data)->can_cast_shadows || instance->far_shadow_cache_only || !(p_visible_layers & instance->layer_mask & RSG::light_storage->light_get_shadow_caster_mask(p_instance->base)) || is_inactive_particle) {
 					continue;
 				} else {
 					if (static_cast<InstanceGeometryData *>(instance->base_data)->material_is_animated) {
@@ -2905,7 +2938,7 @@ bool RendererSceneCull::_light_instance_update_shadow(Instance *p_instance, cons
 			for (int j = 0; j < (int)instance_shadow_cull_result.size(); j++) {
 				Instance *instance = instance_shadow_cull_result[j];
 				const bool is_inactive_particle = (instance->base_type == RSE::INSTANCE_PARTICLES) && RSG::particles_storage->particles_is_inactive(instance->base);
-				if (!instance->visible || !((1 << instance->base_type) & RSE::INSTANCE_GEOMETRY_MASK) || !static_cast<InstanceGeometryData *>(instance->base_data)->can_cast_shadows || !(p_visible_layers & instance->layer_mask & RSG::light_storage->light_get_shadow_caster_mask(p_instance->base)) || is_inactive_particle) {
+				if (!instance->visible || !((1 << instance->base_type) & RSE::INSTANCE_GEOMETRY_MASK) || !static_cast<InstanceGeometryData *>(instance->base_data)->can_cast_shadows || instance->far_shadow_cache_only || !(p_visible_layers & instance->layer_mask & RSG::light_storage->light_get_shadow_caster_mask(p_instance->base)) || is_inactive_particle) {
 					continue;
 				} else {
 					if (static_cast<InstanceGeometryData *>(instance->base_data)->material_is_animated) {
@@ -3504,7 +3537,10 @@ void RendererSceneCull::_scene_cull(CullData &cull_data, InstanceCullResult &cul
 						uint32_t base_type = idata.flags & InstanceData::FLAG_BASE_TYPE_MASK;
 
 						const bool is_inactive_particle = (base_type == RSE::INSTANCE_PARTICLES) && RSG::particles_storage->particles_is_inactive(idata.base_rid);
-						if (((1 << base_type) & RSE::INSTANCE_GEOMETRY_MASK) && idata.flags & InstanceData::FLAG_CAST_SHADOWS && (LAYER_CHECK & cascade.caster_mask) && !is_inactive_particle) {
+						// Kept cascades (far shadow cache) take the instances meant for them and leave out
+						// those which opted out; every other cascade does the opposite.
+						const uint32_t far_cache_excluded = cascade.camera_independent ? InstanceData::FLAG_SKIP_FAR_SHADOW_CACHE : InstanceData::FLAG_FAR_SHADOW_CACHE_ONLY;
+						if (((1 << base_type) & RSE::INSTANCE_GEOMETRY_MASK) && idata.flags & InstanceData::FLAG_CAST_SHADOWS && !(idata.flags & far_cache_excluded) && (LAYER_CHECK & cascade.caster_mask) && !is_inactive_particle) {
 							cull_result.directional_shadows[j].cascade_geometry_instances[k].push_back(idata.instance_geometry);
 							mesh_visible = true;
 						}
@@ -3535,7 +3571,7 @@ void RendererSceneCull::_scene_cull(CullData &cull_data, InstanceCullResult &cul
 						}
 					}
 				} else if ((1 << base_type) & RSE::INSTANCE_GEOMETRY_MASK) {
-					if ((idata.flags & InstanceData::FLAG_USES_BAKED_LIGHT) && (cull_data.visible_layers & idata.layer_mask)) {
+					if ((idata.flags & InstanceData::FLAG_USES_BAKED_LIGHT) && !(idata.flags & InstanceData::FLAG_FAR_SHADOW_CACHE_ONLY) && (cull_data.visible_layers & idata.layer_mask)) {
 						cull_result.sdfgi_region_geometry_instances[j].push_back(idata.instance_geometry);
 						mesh_visible = true;
 					}

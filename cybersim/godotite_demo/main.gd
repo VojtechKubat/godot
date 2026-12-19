@@ -9,7 +9,9 @@ extends Node3D
 ##   --preset=small|medium|large   skip the start menu
 ##   --benchmark                   run the benchmark after loading, print the report and quit
 ##   --bench-seconds=N             measured seconds per benchmark configuration (default 20)
+##   --bench-configs=0,1,0,1       run these configurations (indices) in this order
 ##   --autotest=<abs dir>          take screenshots of several states into <dir>, print stats, quit
+##   --profile[=geometry]          fly for a few seconds, print where the CPU time of a frame goes, quit
 
 const GEOMETRY_LOD := 0
 const GEOMETRY_FULL := 1
@@ -200,6 +202,8 @@ func _on_world_built(p_world: Dictionary) -> void:
 			"z mezipaměti" if world.from_cache else "sestaveno za %.0f s" % world.build_seconds], 4.0)
 	if _args.has("autotest"):
 		_run_autotest.call_deferred()
+	elif _args.has("profile"):
+		_run_profile.call_deferred()
 	elif _args.has("benchmark"):
 		_run_benchmark.call_deferred(true)
 
@@ -319,6 +323,10 @@ func _schema() -> Array[Dictionary]:
 		{ key = "shadows", label = "Stíny slunce", group = "Stíny", type = "bool", value = true },
 		{ key = "far_cache_mode", label = "Cache vzdálené kaskády", group = "Stíny", type = "enum", options = FAR_CACHE_NAMES, value = 2,
 				tooltip = "Nejvzdálenější kaskáda se nevykresluje každý snímek, ale drží se v atlasu. [T]" },
+		{ key = "far_shadow_proxy", label = "Stínový proxy Godotite", group = "Stíny", type = "bool", value = true,
+				tooltip = "Do držené kaskády kreslí Godotite statický řez s chybou zhruba jednoho texelu místo řezu pro kameru. Změny LOD ji pak nezneplatňují a kreslí se méně trojúhelníků. [P]" },
+		{ key = "proxy_error_scale", label = "Chyba proxy (× texel)", group = "Stíny", type = "float", min = 0.25, max = 8.0, step = 0.25, value = 1.0, suffix = "×",
+				tooltip = "Povolená chyba stínového proxy v násobcích velikosti texelu držené kaskády." },
 		{ key = "far_cache_near_scale", label = "Rozlišení blízkých kaskád", group = "Stíny", type = "float", min = 0.25, max = 1.0, step = 0.05, value = 1.0,
 				tooltip = "Relativní rozlišení kaskád vykreslovaných každý snímek, když je cache zapnutá." },
 		{ key = "far_cache_margin", label = "Rezerva cache", group = "Stíny", type = "float", min = 0.0, max = 1.0, step = 0.05, value = 0.25,
@@ -399,16 +407,25 @@ func _apply_setting(key: String, value: Variant) -> void:
 				hud.set_setting_enabled(k, bool(value))
 		"far_cache_mode":
 			sun.directional_shadow_far_cache_mode = int(value) as DirectionalLight3D.FarCacheMode
+		"far_shadow_proxy":
+			for lod in lods:
+				lod.far_shadow_proxy = bool(value)
+			hud.set_setting_enabled("proxy_error_scale", bool(value))
+		"proxy_error_scale":
+			_update_proxy_error()
 		"far_cache_near_scale":
 			sun.directional_shadow_far_cache_near_resolution_scale = float(value)
 		"far_cache_margin":
 			sun.directional_shadow_far_cache_margin = float(value)
+			_update_proxy_error()
 		"far_cache_interval":
 			sun.directional_shadow_far_cache_update_interval = float(value)
 		"shadow_distance":
 			sun.directional_shadow_max_distance = float(value)
+			_update_proxy_error()
 		"shadow_atlas":
 			RenderingServer.directional_shadow_atlas_set_size(ATLAS_SIZES[int(value)], true)
+			_update_proxy_error()
 		"sun_elevation", "sun_azimuth":
 			_apply_sun()
 		"autopilot":
@@ -418,6 +435,7 @@ func _apply_setting(key: String, value: Variant) -> void:
 			camera.autopilot_speed = float(value)
 		"fov":
 			camera.fov = float(value)
+			_update_proxy_error()
 		"debug_draw":
 			get_viewport().debug_draw = DEBUG_DRAW_MODES[int(value)] as Viewport.DebugDraw
 		"water":
@@ -448,6 +466,13 @@ func _apply_geometry() -> void:
 	var lod_mode := mode == GEOMETRY_LOD
 	for k: String in ["color_mode", "tint_strength", "error_threshold", "incremental", "freeze_lod", "draw_call_budget"]:
 		hud.set_setting_enabled(k, lod_mode)
+
+
+## The proxy's error follows the texel size of the kept cascade, which depends on the shadow
+## distance, the atlas, the cache margin and the camera's field of view.
+func _update_proxy_error() -> void:
+	var texel := GodotiteLOD.estimate_far_cache_texel_size(sun, camera, ATLAS_SIZES[int(settings.get("shadow_atlas", 2))])
+	GodotiteLOD.set_global_far_shadow_proxy_error(texel * float(settings.get("proxy_error_scale", 1.0)))
 
 
 func _apply_sun() -> void:
@@ -497,6 +522,9 @@ func _unhandled_key_input(event: InputEvent) -> void:
 			hud.show_message("Výběr LOD zmrazen" if settings.freeze_lod else "Výběr LOD sleduje kameru")
 		KEY_V:
 			set_setting("debug_draw", 0 if settings.debug_draw == 1 else 1)
+		KEY_P:
+			set_setting("far_shadow_proxy", not settings.far_shadow_proxy)
+			hud.show_message("Stínový proxy: " + ("zapnutý" if settings.far_shadow_proxy else "vypnutý"))
 		KEY_T:
 			set_setting("far_cache_mode", (int(settings.far_cache_mode) + 1) % FAR_CACHE_NAMES.size())
 			hud.show_message("Cache stínů: " + FAR_CACHE_NAMES[settings.far_cache_mode])
@@ -527,7 +555,7 @@ func _help_lines() -> PackedStringArray:
 		"X — ploché stínování, V — drátový model",
 		"F — zmrazit výběr LOD (pak odleť a prohlédni si řez zvenku)",
 		"+ / − — práh chyby LOD",
-		"T — režim cache vzdálených stínů",
+		"T — režim cache vzdálených stínů, P — stínový proxy Godotite",
 		"R — kamera na začátek trasy, B — benchmark, F12 — snímek obrazovky",
 		"H — skrýt rozhraní, F1 — tato nápověda",
 	])
@@ -679,6 +707,19 @@ func _stat_sections() -> Array[Dictionary]:
 			["Překreslení / s", "%.1f" % _cache_updates_per_s],
 			["Dosah / atlas", "%.0f m / %d" % [sun.directional_shadow_max_distance, ATLAS_SIZES[settings.shadow_atlas]]],
 		])
+		if settings.far_cache_mode != 0 and mode == GEOMETRY_LOD:
+			if settings.far_shadow_proxy:
+				var proxy_clusters := 0
+				var proxy_tris := 0
+				var rocks_on: bool = settings.get("rocks", true)
+				for lod in lods:
+					if lod == terrain_lod or rocks_on:
+						proxy_clusters += lod.get_far_shadow_proxy_clusters()
+						proxy_tris += lod.get_far_shadow_proxy_triangles()
+				shadow_rows.append(["Stínový proxy", "%s clusterů, %s tris" % [_fmt_int(proxy_clusters), _fmt_mtris(proxy_tris)], good])
+				shadow_rows.append(["Chyba proxy", "%.2f m" % GodotiteLOD.get_global_far_shadow_proxy_error()])
+			else:
+				shadow_rows.append(["Stínový proxy", "vypnutý (kaskáda dostává řez kamery)", warn])
 	else:
 		shadow_rows.append(["Stíny", "vypnuté", dim])
 	sections.append({ title = "Stíny", rows = shadow_rows })
@@ -721,7 +762,8 @@ func _wait_seconds(s: float) -> void:
 
 
 const BENCH_CONFIGS: Array[Dictionary] = [
-	{ name = "Godotite LOD + cache stínů", geometry = 0, far_cache_mode = 2 },
+	{ name = "Godotite LOD + cache + proxy", geometry = 0, far_cache_mode = 2 },
+	{ name = "Godotite LOD + cache, bez proxy", geometry = 0, far_cache_mode = 2, far_shadow_proxy = false },
 	{ name = "Godotite LOD, bez cache stínů", geometry = 0, far_cache_mode = 0 },
 	{ name = "Godot mesh LOD + cache stínů", geometry = 2, far_cache_mode = 2 },
 	{ name = "Plné detaily + cache stínů", geometry = 1, far_cache_mode = 2 },
@@ -748,16 +790,26 @@ func _run_benchmark(quit_after: bool) -> void:
 			preset.name, size.x, size.y, seconds, speed])
 	lines.append("GPU: %s" % RenderingServer.get_video_adapter_name())
 	lines.append("")
-	lines.append("%-32s %7s %7s %7s %7s %7s %9s %9s %7s %6s" % ["konfigurace", "ms avg", "p50", "p95", "p99", "GPU ms", "tris", "tris stín", "draws", "cache"])
+	lines.append("%-32s %7s %7s %7s %7s %7s %9s %9s %10s %7s %6s" % ["konfigurace", "ms avg", "p50", "p95", "p99", "GPU ms", "tris", "tris stín", "stín obn.", "draws", "cache"])
 	const VIS := RenderingServer.VIEWPORT_RENDER_INFO_TYPE_VISIBLE
 	const SHD := RenderingServer.VIEWPORT_RENDER_INFO_TYPE_SHADOW
 	const PRIM := RenderingServer.VIEWPORT_RENDER_INFO_PRIMITIVES_IN_FRAME
 	const DC := RenderingServer.VIEWPORT_RENDER_INFO_DRAW_CALLS_IN_FRAME
-	for i in BENCH_CONFIGS.size():
-		var config: Dictionary = BENCH_CONFIGS[i]
-		hud.show_message("Benchmark %d/%d: %s" % [i + 1, BENCH_CONFIGS.size(), config.name], seconds + 2.0)
+	# --bench-configs=0,1,0,1 runs a chosen sequence (indices into BENCH_CONFIGS), e.g. to interleave
+	# two configurations and see how much the machine drifts between runs.
+	var order: Array[int] = []
+	if _args.has("bench-configs"):
+		for part in String(_args["bench-configs"]).split(","):
+			order.append(clampi(int(part), 0, BENCH_CONFIGS.size() - 1))
+	else:
+		for i in BENCH_CONFIGS.size():
+			order.append(i)
+	for step in order.size():
+		var config: Dictionary = BENCH_CONFIGS[order[step]]
+		hud.show_message("Benchmark %d/%d: %s" % [step + 1, order.size(), config.name], seconds + 2.0)
 		set_setting("geometry", config.geometry)
 		set_setting("far_cache_mode", config.far_cache_mode)
+		set_setting("far_shadow_proxy", config.get("far_shadow_proxy", true))
 		set_setting("autopilot_speed", speed)
 		camera.reset_to_path()
 		set_setting("autopilot", true)
@@ -768,6 +820,13 @@ func _run_benchmark(quit_after: bool) -> void:
 		var shadow_tris := 0.0
 		var draws := 0.0
 		var cache_start := sun.get_far_cache_update_count()
+		var cache_prev := cache_start
+		# Shadow triangles of the frames that redrew the kept cascade (the counter and the render
+		# info can be a frame apart, so the larger of two frames is taken).
+		var update_tris := 0.0
+		var updates := 0
+		var pending := 0
+		var pending_max := 0
 		var t0 := Time.get_ticks_usec()
 		var last := t0
 		while Time.get_ticks_usec() - t0 < int(seconds * 1000000.0):
@@ -777,7 +836,19 @@ func _run_benchmark(quit_after: bool) -> void:
 			last = now
 			gpu += RenderingServer.viewport_get_measured_render_time_gpu(get_viewport().get_viewport_rid())
 			tris += _render_info(VIS, PRIM)
-			shadow_tris += _render_info(SHD, PRIM)
+			var frame_shadow_tris := _render_info(SHD, PRIM)
+			shadow_tris += frame_shadow_tris
+			var cache_now := sun.get_far_cache_update_count()
+			if cache_now != cache_prev:
+				cache_prev = cache_now
+				pending = 2
+				pending_max = 0
+			if pending > 0:
+				pending_max = maxi(pending_max, frame_shadow_tris)
+				pending -= 1
+				if pending == 0:
+					update_tris += pending_max
+					updates += 1
 			draws += _render_info(VIS, DC) + _render_info(SHD, DC)
 		var n := maxf(frames.size(), 1.0)
 		var sorted := frames.duplicate()
@@ -785,12 +856,13 @@ func _run_benchmark(quit_after: bool) -> void:
 		var total := 0.0
 		for f in frames:
 			total += f
-		lines.append("%-32s %7.2f %7.2f %7.2f %7.2f %7.2f %9s %9s %7.0f %6d" % [
+		lines.append("%-32s %7.2f %7.2f %7.2f %7.2f %7.2f %9s %9s %10s %7.0f %6d" % [
 				config.name, total / n, _percentile(sorted, 0.5), _percentile(sorted, 0.95), _percentile(sorted, 0.99),
-				gpu / n, _fmt_mtris(int(tris / n)), _fmt_mtris(int(shadow_tris / n)), draws / n,
+				gpu / n, _fmt_mtris(int(tris / n)), _fmt_mtris(int(shadow_tris / n)),
+				_fmt_mtris(int(update_tris / updates)) if updates > 0 else "–", draws / n,
 				sun.get_far_cache_update_count() - cache_start])
 	lines.append("")
-	lines.append("tris = trojúhelníky v pohledu za snímek, tris stín = ve stínových mapách, draws = pohled + stíny, cache = počet překreslení vzdálené kaskády")
+	lines.append("tris = trojúhelníky v pohledu za snímek, tris stín = ve stínových mapách, stín obn. = ve stínových mapách při překreslení cache, draws = pohled + stíny, cache = počet překreslení vzdálené kaskády")
 	var report := "\n".join(lines)
 	print(report)
 	DirAccess.make_dir_recursive_absolute("user://benchmarks")
@@ -799,7 +871,7 @@ func _run_benchmark(quit_after: bool) -> void:
 	if file:
 		file.store_string(report + "\n")
 		file.close()
-	for key: String in ["geometry", "far_cache_mode", "autopilot_speed", "vsync", "max_fps", "freeze_lod", "color_mode", "debug_draw", "sun_animate"]:
+	for key: String in ["geometry", "far_cache_mode", "far_shadow_proxy", "autopilot_speed", "vsync", "max_fps", "freeze_lod", "color_mode", "debug_draw", "sun_animate"]:
 		set_setting(key, saved[key])
 	benchmark_running = false
 	if quit_after:
@@ -829,6 +901,8 @@ func _run_autotest() -> void:
 		{ name = "08_pssm", set = { debug_draw = 4 } },
 		{ name = "09_shadow_atlas", set = { debug_draw = 5 } },
 		{ name = "10_threshold8", set = { debug_draw = 0, error_threshold = 8.0, color_mode = 2 } },
+		{ name = "11_proxy_on", set = { error_threshold = 2.0, color_mode = 0, far_shadow_proxy = true } },
+		{ name = "12_proxy_off", set = { far_shadow_proxy = false } },
 	]
 	# Fly a bit, then park the camera on the flight path, so every state shows the same view.
 	set_setting("autopilot_speed", float(_args.get("autotest-speed", "60")))
@@ -844,4 +918,38 @@ func _run_autotest() -> void:
 			for row: Array in s.rows:
 				line.append("%s=%s" % [row[0], row[1]])
 		print("AUTOTEST %s | %s" % [state.name, " | ".join(line)])
+	get_tree().quit(0)
+
+
+## Where a frame's CPU time goes while flying: script process time, Godotite cut selection, the
+## rendering server's CPU time and the GPU, averaged per second.
+func _run_profile() -> void:
+	var geometry := int(_args.profile) if _args.profile is String else GEOMETRY_LOD
+	set_setting("geometry", geometry)
+	set_setting("autopilot_speed", 100.0)
+	camera.reset_to_path()
+	await _wait_seconds(1.5)
+	for second in 5:
+		var frames := 0
+		var frame_ms := 0.0
+		var process_ms := 0.0
+		var select_us := 0.0
+		var render_cpu_ms := 0.0
+		var gpu_ms := 0.0
+		var t0 := Time.get_ticks_usec()
+		var last := t0
+		while Time.get_ticks_usec() - t0 < 1000000:
+			await get_tree().process_frame
+			var now := Time.get_ticks_usec()
+			frame_ms += (now - last) / 1000.0
+			last = now
+			frames += 1
+			process_ms += Performance.get_monitor(Performance.TIME_PROCESS) * 1000.0
+			select_us += _lod_totals().select_us
+			var vp := get_viewport().get_viewport_rid()
+			render_cpu_ms += RenderingServer.viewport_get_measured_render_time_cpu(vp) + RenderingServer.get_frame_setup_time_cpu()
+			gpu_ms += RenderingServer.viewport_get_measured_render_time_gpu(vp)
+		var n := float(maxi(frames, 1))
+		print("PROFILE %s s%d: frame %.2f ms | process %.2f ms | select %.0f us | render CPU %.2f ms | GPU %.2f ms | %d fps" % [
+				GEOMETRY_NAMES[geometry], second, frame_ms / n, process_ms / n, select_us / n, render_cpu_ms / n, gpu_ms / n, frames])
 	get_tree().quit(0)

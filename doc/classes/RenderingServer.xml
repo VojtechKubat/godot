@@ -6102,7 +6102,13 @@
 		<constant name="INSTANCE_FLAG_IGNORE_OCCLUSION_CULLING" value="3" enum="InstanceFlags">
 			Always draw, even if the instance would be culled by occlusion culling. Does not affect view frustum culling.
 		</constant>
-		<constant name="INSTANCE_FLAG_MAX" value="4" enum="InstanceFlags">
+		<constant name="INSTANCE_FLAG_FAR_SHADOW_CACHE_ONLY" value="4" enum="InstanceFlags">
+			The instance casts shadows only into the split of a [DirectionalLight3D] which is kept in the far shadow cache (see [member DirectionalLight3D.directional_shadow_far_cache_mode]); it casts no shadows into the other splits, into the shadows of other lights or into SDFGI. Combined with [constant SHADOW_CASTING_SETTING_SHADOWS_ONLY], it is a shadow proxy for the kept split: for example a coarser version of geometry whose detail changes with the camera, so that the kept split neither renders more detail than its texels can show nor goes stale when that detail changes. While no far shadow cache is enabled, the instance casts no shadows at all.
+		</constant>
+		<constant name="INSTANCE_FLAG_SKIP_FAR_SHADOW_CACHE" value="5" enum="InstanceFlags">
+			The instance does not cast shadows into the split of a [DirectionalLight3D] which is kept in the far shadow cache, and its changes never mark that split for an update in [constant DirectionalLight3D.FAR_CACHE_AUTO] mode. The other splits and other lights are not affected, and the instance casts into every split while no far shadow cache is enabled. Use it for geometry which a [constant INSTANCE_FLAG_FAR_SHADOW_CACHE_ONLY] proxy stands in for in the kept split.
+		</constant>
+		<constant name="INSTANCE_FLAG_MAX" value="6" enum="InstanceFlags">
 			Represents the size of the [enum InstanceFlags] enum.
 		</constant>
 		<constant name="SHADOW_CASTING_SETTING_OFF" value="0" enum="ShadowCastingSetting">

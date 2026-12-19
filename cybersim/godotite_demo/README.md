@@ -30,8 +30,11 @@ builds their DAGs (small ≈ 10 s, medium ≈ 30 s, large ≈ 2 min) and caches 
 - **Far shadow cache** (T): off, manual or auto. The *Shadow cascades* and *Directional shadow atlas*
   debug views, and the cache update counter, show when the far cascade is redrawn. *Rotate sun*
   shows updates caused by light rotation.
-- **Benchmark** (B): flies the same part of the path in five configurations and prints frame time
-  percentiles, GPU time, triangles in view and in shadow maps, draw calls and cache updates. Reports
+- **Godotite shadow proxy** (P): Godotite casts into the cached far cascade with a fixed cut about
+  one texel in error instead of the camera's cut, so LOD changes no longer redraw the cascade. Turn
+  it off and watch the cache update counter climb while flying.
+- **Benchmark** (B): flies the same part of the path in six configurations and prints frame time
+  percentiles, GPU time, triangles in view and in shadow maps, shadow triangles per cache update, draw calls and cache updates. Reports
   are saved to `user://benchmarks/`.
 
 Controls: Tab autopilot / free camera, WASD + Q/E move, right mouse button look, Shift / Ctrl speed,
@@ -40,8 +43,8 @@ mouse wheel free-flight speed, R back to the path, H hide the HUD, F1 help, F12 
 ## Command line
 
 After `--`: `--preset=small|medium|large` skips the start menu, `--benchmark` runs the benchmark and
-quits (`--bench-seconds=N` per configuration), `--autotest=<abs dir>` saves screenshots of the main
-states and prints their stats.
+quits (`--bench-seconds=N` per configuration, `--bench-configs=0,1,0,1` picks and orders them), `--autotest=<abs dir>` saves screenshots of the main
+states and prints their stats, `--profile[=geometry]` prints where a frame's CPU time goes.
 
 ## Files
 

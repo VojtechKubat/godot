@@ -8,11 +8,13 @@
 		[br][br]
 		[b]Making one:[/b] build a [GodotiteDAG] with a [GodotiteBuilder] and press Regenerate, or import a mesh with Build Lod ticked in the Import dock. Either makes this node and its [member dag]. This is the only Godotite node a game needs.
 		[br][br]
-		[b]Quality:[/b] the error threshold is the largest error, in pixels, a drawn cluster may show. It is set for the whole project in Project Settings (Godotite > LOD > Error Threshold, the [code]godotite/lod/error_threshold[/code] setting), and at runtime with [method set_global_error_threshold], for example from a graphics setting. A node's own [member error_threshold] overrides it; leave it at 0 to follow the project.
+		[b]Quality:[/b] the error threshold is the largest error, in pixels, a drawn cluster may show. It is set for the whole project in Project Settings (Godotite &gt; LOD &gt; Error Threshold, the [code]godotite/lod/error_threshold[/code] setting), and at runtime with [method set_global_error_threshold], for example from a graphics setting. A node's own [member error_threshold] overrides it; leave it at 0 to follow the project.
 		[br][br]
 		[b]At runtime[/b] clusters are drawn as RenderingServer instances rather than scene nodes, so a cluster costs no node. The selection is updated from the last frame's ([member incremental_selection]), so its cost follows what changed. [member draw_call_budget] can cap draw calls. In the editor, [member editor_preview] makes the viewport show the detail the game would.
 		[br][br]
 		Materials come from the source mesh ([member materials]); [member material] overrides them, for example with a debug material from [method create_cluster_debug_material]. The Debug group and its buttons show what is drawn, check the hierarchy ([method validate_dag]) and measure the error actually seen ([method measure_error]). The node draws only: it has no collision.
+		[br][br]
+		[b]Far shadow cache:[/b] the cut changes as the camera moves, which in [constant DirectionalLight3D.FAR_CACHE_AUTO] mode would make a light redraw the split it keeps in its cache every time. So by default ([member far_shadow_proxy]) the node casts into that split with a fixed cut whose error matches the split's texel size, and keeps the camera's cut out of it. Set the proxy error from [method estimate_far_cache_texel_size].
 		[br][br]
 		Ported from Godotite by Matt Heinzen (MIT License), see https://github.com/Arkaein/godotite.
 	</description>
@@ -81,6 +83,22 @@
 				Returns the error threshold this node selects with: [member error_threshold] if it is above 0, otherwise the global threshold from [method get_global_error_threshold].
 			</description>
 		</method>
+		<method name="effective_far_shadow_proxy_error" qualifiers="const">
+			<return type="float" />
+			<description>
+				The error, in metres, of the far shadow proxy this node builds: [member far_shadow_proxy_error] when it is above 0, otherwise [method get_global_far_shadow_proxy_error].
+			</description>
+		</method>
+		<method name="estimate_far_cache_texel_size" qualifiers="static">
+			<return type="float" />
+			<param index="0" name="light" type="DirectionalLight3D" />
+			<param index="1" name="camera" type="Camera3D" />
+			<param index="2" name="atlas_size" type="int" default="0" />
+			<description>
+				Returns an estimate of the texel size, in metres, of the split [param light] keeps in its far shadow cache while [param camera] looks through it, meant as the far shadow proxy error: geometric error smaller than one texel cannot show in that split. It takes the light's shadow mode, [member DirectionalLight3D.directional_shadow_max_distance] and [member DirectionalLight3D.directional_shadow_far_cache_margin], and the camera's far plane, field of view and aspect ratio. [param atlas_size] 0 reads [member ProjectSettings.rendering/lights_and_shadows/directional_shadow/size]; pass the size given to [method RenderingServer.directional_shadow_atlas_set_size] if it was changed at runtime. [param camera] may be [code]null[/code], which gives a smaller estimate. The engine may fit up to a quarter larger a split to hold its texel grid still, so the estimate can be that much too small, which is the safe side.
+				A typical use is [code]GodotiteLOD.set_global_far_shadow_proxy_error(GodotiteLOD.estimate_far_cache_texel_size(sun, camera))[/code] whenever the shadow distance, the atlas size or the camera's field of view changes.
+			</description>
+		</method>
 		<method name="full_detail_triangles">
 			<return type="int" />
 			<description>
@@ -93,10 +111,28 @@
 				Returns the camera clusters are chosen from: the editor's viewport camera in the editor, the active camera at runtime. Returns [code]null[/code] if there is none.
 			</description>
 		</method>
+		<method name="get_far_shadow_proxy_clusters" qualifiers="const">
+			<return type="int" />
+			<description>
+				Returns how many clusters the far shadow proxy draws, or 0 when this node has no proxy.
+			</description>
+		</method>
+		<method name="get_far_shadow_proxy_triangles" qualifiers="const">
+			<return type="int" />
+			<description>
+				Returns how many triangles the far shadow proxy draws, or 0 when this node has no proxy.
+			</description>
+		</method>
 		<method name="get_global_error_threshold" qualifiers="static">
 			<return type="float" />
 			<description>
 				Returns the error threshold every node without its own uses: the value given to [method set_global_error_threshold], or else the project setting [code]godotite/lod/error_threshold[/code], which is 2 if it is not set.
+			</description>
+		</method>
+		<method name="get_global_far_shadow_proxy_error" qualifiers="static">
+			<return type="float" />
+			<description>
+				Returns the far shadow proxy error, in metres, used by nodes whose [member far_shadow_proxy_error] is 0: the value given to [method set_global_far_shadow_proxy_error], or else the [code]godotite/lod/far_shadow_proxy_error[/code] project setting.
 			</description>
 		</method>
 		<method name="is_dag_missing" qualifiers="const">
@@ -217,6 +253,13 @@
 				Sets the error threshold every node without its own uses, for this run only: the project setting is left alone. It takes effect on the next selection. This is the one call a graphics-quality setting needs. See [member error_threshold] for what the value means.
 			</description>
 		</method>
+		<method name="set_global_far_shadow_proxy_error" qualifiers="static">
+			<return type="void" />
+			<param index="0" name="value" type="float" />
+			<description>
+				Sets the far shadow proxy error, in metres, used by every node whose [member far_shadow_proxy_error] is 0, for this run only; the project setting is not changed. Nodes rebuild their proxies on their next frame. See [method estimate_far_cache_texel_size].
+			</description>
+		</method>
 		<method name="validate_dag">
 			<return type="void" />
 			<description>
@@ -274,7 +317,13 @@
 			In the editor, chooses clusters from the viewport's camera as it moves, so the viewport shows the detail the game would. It updates at most 15 times a second. Turn it off if a very large mesh makes the viewport sluggish.
 		</member>
 		<member name="error_threshold" type="float" setter="set_error_threshold" getter="get_error_threshold" default="0.0">
-			This node's own error threshold, overriding the project's. 0 uses the project's setting, [code]godotite/lod/error_threshold[/code] (Project Settings, Godotite > LOD > Error Threshold), as nearly every node should. The threshold is the largest error, in pixels on screen, a drawn cluster may show: lower draws more detail. 2 is the default, 1 close to full detail, and 5 a performance setting. See [method set_global_error_threshold].
+			This node's own error threshold, overriding the project's. 0 uses the project's setting, [code]godotite/lod/error_threshold[/code] (Project Settings, Godotite &gt; LOD &gt; Error Threshold), as nearly every node should. The threshold is the largest error, in pixels on screen, a drawn cluster may show: lower draws more detail. 2 is the default, 1 close to full detail, and 5 a performance setting. See [method set_global_error_threshold].
+		</member>
+		<member name="far_shadow_proxy" type="bool" setter="set_far_shadow_proxy" getter="is_far_shadow_proxy" default="true">
+			If [code]true[/code], this node casts shadows into the split a [DirectionalLight3D] keeps in its far shadow cache (see [member DirectionalLight3D.directional_shadow_far_cache_mode]) with a separate, fixed cut of its clusters, the proxy, instead of the cut chosen for the camera. The camera's cut is then left out of that split (see [constant RenderingServer.INSTANCE_FLAG_SKIP_FAR_SHADOW_CACHE]), so its changes no longer make the light redraw the kept split in [constant DirectionalLight3D.FAR_CACHE_AUTO] mode, and the split is drawn with the detail its texels can show rather than with the detail near the camera. The proxy holds the clusters whose error is at most [method effective_far_shadow_proxy_error]; it costs only server instances, the meshes are shared with the camera's cut. Lights without a far shadow cache, and other lights, are unaffected: they get the camera's cut as before.
+		</member>
+		<member name="far_shadow_proxy_error" type="float" setter="set_far_shadow_proxy_error" getter="get_far_shadow_proxy_error" default="0.0">
+			The largest geometric error, in metres, of the clusters in the far shadow proxy (see [member far_shadow_proxy]). About one texel of the kept split is right; see [method estimate_far_cache_texel_size]. 0 uses [method get_global_far_shadow_proxy_error], as nearly every node should.
 		</member>
 		<member name="incremental_selection" type="bool" setter="set_incremental_selection" getter="is_incremental_selection" default="true">
 			Updates the last frame's cut rather than choosing from scratch. This is cheaper while the camera moves smoothly; leave it on. See [method select_cut_incremental].

@@ -20,9 +20,10 @@
 #include "core/object/class_db.h"
 #include "core/os/os.h"
 #include "scene/3d/camera_3d.h"
+#include "scene/3d/light_3d.h"
 #include "scene/main/viewport.h"
-#include "scene/resources/shader.h"
 #include "scene/resources/3d/world_3d.h"
+#include "scene/resources/shader.h"
 #include "servers/rendering/rendering_server.h"
 
 #ifdef TOOLS_ENABLED
@@ -33,6 +34,8 @@
 
 const char *const GodotiteLOD::ERROR_THRESHOLD_SETTING = "godotite/lod/error_threshold";
 double GodotiteLOD::_global_error_threshold = std::numeric_limits<double>::quiet_NaN();
+const char *const GodotiteLOD::FAR_SHADOW_PROXY_ERROR_SETTING = "godotite/lod/far_shadow_proxy_error";
+double GodotiteLOD::_global_far_shadow_proxy_error = std::numeric_limits<double>::quiet_NaN();
 
 static constexpr double GODOTITE_INF = std::numeric_limits<double>::infinity();
 
@@ -247,6 +250,16 @@ void fragment() {
 void GodotiteLOD::_bind_methods() {
 	ClassDB::bind_static_method("GodotiteLOD", D_METHOD("get_global_error_threshold"), &GodotiteLOD::get_global_error_threshold);
 	ClassDB::bind_static_method("GodotiteLOD", D_METHOD("set_global_error_threshold", "value"), &GodotiteLOD::set_global_error_threshold);
+	ClassDB::bind_static_method("GodotiteLOD", D_METHOD("get_global_far_shadow_proxy_error"), &GodotiteLOD::get_global_far_shadow_proxy_error);
+	ClassDB::bind_static_method("GodotiteLOD", D_METHOD("set_global_far_shadow_proxy_error", "value"), &GodotiteLOD::set_global_far_shadow_proxy_error);
+	ClassDB::bind_static_method("GodotiteLOD", D_METHOD("estimate_far_cache_texel_size", "light", "camera", "atlas_size"), &GodotiteLOD::estimate_far_cache_texel_size, DEFVAL(0));
+	ClassDB::bind_method(D_METHOD("set_far_shadow_proxy", "enabled"), &GodotiteLOD::set_far_shadow_proxy);
+	ClassDB::bind_method(D_METHOD("is_far_shadow_proxy"), &GodotiteLOD::is_far_shadow_proxy);
+	ClassDB::bind_method(D_METHOD("set_far_shadow_proxy_error", "value"), &GodotiteLOD::set_far_shadow_proxy_error);
+	ClassDB::bind_method(D_METHOD("get_far_shadow_proxy_error"), &GodotiteLOD::get_far_shadow_proxy_error);
+	ClassDB::bind_method(D_METHOD("effective_far_shadow_proxy_error"), &GodotiteLOD::effective_far_shadow_proxy_error);
+	ClassDB::bind_method(D_METHOD("get_far_shadow_proxy_clusters"), &GodotiteLOD::get_far_shadow_proxy_clusters);
+	ClassDB::bind_method(D_METHOD("get_far_shadow_proxy_triangles"), &GodotiteLOD::get_far_shadow_proxy_triangles);
 	ClassDB::bind_static_method("GodotiteLOD", D_METHOD("resolve_dag_reference", "file", "fallback_path"), &GodotiteLOD::resolve_dag_reference);
 
 	ClassDB::bind_static_method("GodotiteLOD", D_METHOD("create_cluster_debug_material"), &GodotiteLOD::create_cluster_debug_material);
@@ -340,6 +353,10 @@ void GodotiteLOD::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::ARRAY, "materials", PROPERTY_HINT_ARRAY_TYPE, "Material"), "set_materials", "get_materials");
 	ADD_PROPERTY(PropertyInfo(Variant::OBJECT, "material", PROPERTY_HINT_RESOURCE_TYPE, "Material"), "set_material", "get_material");
 
+	ADD_GROUP("Far Shadow Cache", "far_shadow_");
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "far_shadow_proxy"), "set_far_shadow_proxy", "is_far_shadow_proxy");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "far_shadow_proxy_error", PROPERTY_HINT_RANGE, "0,100,0.01,or_greater,suffix:m"), "set_far_shadow_proxy_error", "get_far_shadow_proxy_error");
+
 	ADD_GROUP("Debug", "");
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "color_mode", PROPERTY_HINT_ENUM, "None,Cluster,Level,Error"), "set_color_mode", "get_color_mode");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "color_saturation"), "set_color_saturation", "get_color_saturation");
@@ -372,6 +389,7 @@ void GodotiteLOD::_bind_methods() {
 
 void GodotiteLOD::register_project_settings() {
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, ERROR_THRESHOLD_SETTING, PROPERTY_HINT_RANGE, "0,100,0.1,or_greater"), DEFAULT_ERROR_THRESHOLD);
+	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, FAR_SHADOW_PROXY_ERROR_SETTING, PROPERTY_HINT_RANGE, "0,100,0.01,or_greater,suffix:m"), DEFAULT_FAR_SHADOW_PROXY_ERROR);
 }
 
 GodotiteLOD::GodotiteLOD() {
@@ -551,6 +569,9 @@ void GodotiteLOD::_notification(int p_what) {
 						rs->instance_set_transform(_instances[i], xform);
 					}
 				}
+				for (uint32_t i = 0; i < _proxy_instances.size(); i++) {
+					rs->instance_set_transform(_proxy_instances[i], xform);
+				}
 			}
 		} break;
 
@@ -565,6 +586,9 @@ void GodotiteLOD::_notification(int p_what) {
 						rs->instance_set_visible(_instances[i], _tree_visible && i < _visible.size() && _visible[i] != 0);
 					}
 				}
+				for (uint32_t i = 0; i < _proxy_instances.size(); i++) {
+					rs->instance_set_visible(_proxy_instances[i], _tree_visible);
+				}
 			}
 		} break;
 
@@ -577,6 +601,9 @@ void GodotiteLOD::_notification(int p_what) {
 					if (_instances[i].is_valid()) {
 						rs->instance_set_scenario(_instances[i], RID());
 					}
+				}
+				for (uint32_t i = 0; i < _proxy_instances.size(); i++) {
+					rs->instance_set_scenario(_proxy_instances[i], RID());
 				}
 			}
 		} break;
@@ -596,6 +623,10 @@ void GodotiteLOD::_notification(int p_what) {
 						rs->instance_set_transform(_instances[i], xform);
 					}
 				}
+				for (uint32_t i = 0; i < _proxy_instances.size(); i++) {
+					rs->instance_set_scenario(_proxy_instances[i], world->get_scenario());
+					rs->instance_set_transform(_proxy_instances[i], xform);
+				}
 			}
 		} break;
 
@@ -606,6 +637,8 @@ void GodotiteLOD::_notification(int p_what) {
 }
 
 void GodotiteLOD::_process_tick() {
+	// The global proxy error may have changed since the proxy was built.
+	_update_far_shadow_proxy_if_needed();
 	// A running tool selects cuts of its own: nothing else may change the cut under it. It gets one
 	// bounded chunk of work per frame.
 	if (_tool_running) {
@@ -687,6 +720,7 @@ void GodotiteLOD::clear_rendering() {
 }
 
 void GodotiteLOD::_free_instances() {
+	_free_far_shadow_proxy();
 	RenderingServer *rs = RenderingServer::get_singleton();
 	if (rs) {
 		for (uint32_t i = 0; i < _instances.size(); i++) {
@@ -708,6 +742,9 @@ void GodotiteLOD::_apply_layers() {
 		if (_instances[i].is_valid()) {
 			rs->instance_set_layer_mask(_instances[i], layers);
 		}
+	}
+	for (uint32_t i = 0; i < _proxy_instances.size(); i++) {
+		rs->instance_set_layer_mask(_proxy_instances[i], layers);
 	}
 }
 
@@ -830,6 +867,7 @@ void GodotiteLOD::_adopt_rendering_server() {
 	// told when it moves.
 	set_notify_transform(true);
 	_tree_visible = is_visible_in_tree();
+	_rebuild_far_shadow_proxy();
 }
 
 // The one place cluster visibility changes.
@@ -888,37 +926,193 @@ void GodotiteLOD::apply_material() {
 	if (dag.is_null()) {
 		return;
 	}
+	const int visible_count = (int)_visible.size();
+	for (int index = 0; index < visible_count; index++) {
+		if (index < (int)_instances.size() && _instances[index].is_valid()) {
+			_apply_instance_material(_instances[index], index);
+		}
+	}
+	// The proxy draws the same meshes, so it gets the same materials: a shader that moves vertices
+	// must move them in the kept shadow split too.
+	for (uint32_t i = 0; i < _proxy_instances.size(); i++) {
+		_apply_instance_material(_proxy_instances[i], _proxy_clusters[i]);
+	}
+	apply_cluster_colors();
+}
+
+void GodotiteLOD::_apply_instance_material(RID p_instance, int p_index) {
+	RenderingServer *rs = RenderingServer::get_singleton();
+	if (!rs || dag.is_null()) {
+		return;
+	}
+	// An override wins over everything, which is what makes debug materials work unchanged.
+	rs->instance_geometry_set_material_override(p_instance, material.is_valid() ? material->get_rid() : RID());
+	if (material.is_valid()) {
+		return;
+	}
+
+	// Otherwise bind the real material to each surface by its source material index. The DAG is
+	// the authority on surface count.
+	int surface_count = 0;
+	const int32_t *surface_materials = dag->surface_materials_ptr(p_index, surface_count);
+	for (int surface = 0; surface < surface_count; surface++) {
+		int source_index = surface_materials[surface];
+		Ref<Material> surface_material;
+		if (source_index >= 0 && source_index < materials.size()) {
+			surface_material = Ref<Material>(materials[source_index]);
+		}
+		rs->instance_set_surface_override_material(p_instance, surface, surface_material.is_valid() ? surface_material->get_rid() : RID());
+	}
+}
+
+// --- Far shadow proxy ---
+
+void GodotiteLOD::set_far_shadow_proxy(bool p_value) {
+	if (far_shadow_proxy == p_value) {
+		return;
+	}
+	far_shadow_proxy = p_value;
+	_rebuild_far_shadow_proxy();
+}
+
+void GodotiteLOD::set_far_shadow_proxy_error(double p_value) {
+	far_shadow_proxy_error = MAX(p_value, 0.0);
+	_update_far_shadow_proxy_if_needed();
+}
+
+// The proxy error of every node without its own: the project setting, or the value given to
+// set_global_far_shadow_proxy_error().
+double GodotiteLOD::get_global_far_shadow_proxy_error() {
+	if (!Math::is_nan(_global_far_shadow_proxy_error)) {
+		return _global_far_shadow_proxy_error;
+	}
+	ProjectSettings *settings = ProjectSettings::get_singleton();
+	if (!settings) {
+		return DEFAULT_FAR_SHADOW_PROXY_ERROR;
+	}
+	return settings->get_setting(FAR_SHADOW_PROXY_ERROR_SETTING, DEFAULT_FAR_SHADOW_PROXY_ERROR);
+}
+
+// Sets the proxy error of every node without its own, for this run only. Nodes rebuild their
+// proxies on their next frame.
+void GodotiteLOD::set_global_far_shadow_proxy_error(double p_value) {
+	_global_far_shadow_proxy_error = MAX(p_value, 0.0);
+}
+
+double GodotiteLOD::effective_far_shadow_proxy_error() const {
+	return far_shadow_proxy_error > 0.0 ? far_shadow_proxy_error : get_global_far_shadow_proxy_error();
+}
+
+// Texel size in metres of the split `p_light` keeps in its far shadow cache, as seen from `p_camera`.
+// An estimate of what the engine fits (it may keep a radius up to a quarter larger to hold the texel
+// grid still), meant as the proxy error: geometric error below one texel cannot show in the split.
+// `p_atlas_size` 0 reads the project's directional shadow atlas size.
+double GodotiteLOD::estimate_far_cache_texel_size(DirectionalLight3D *p_light, Camera3D *p_camera, int p_atlas_size) {
+	ERR_FAIL_NULL_V(p_light, 0.0);
+	int atlas_size = p_atlas_size;
+	if (atlas_size <= 0) {
+		atlas_size = GLOBAL_GET("rendering/lights_and_shadows/directional_shadow/size");
+	}
+	// Two and four splits both give each split half the atlas side; the kept split is never scaled
+	// down by the near resolution scale.
+	const double split_size = MAX(p_light->get_shadow_mode() == DirectionalLight3D::SHADOW_ORTHOGONAL ? atlas_size : atlas_size / 2, 4);
+	double distance = p_light->get_param(Light3D::PARAM_SHADOW_MAX_DISTANCE);
+	double half_height = 0.0;
+	double half_width = 0.0;
+	if (p_camera != nullptr) {
+		distance = MIN(distance, (double)p_camera->get_far());
+		double aspect = 16.0 / 9.0;
+		if (p_camera->is_inside_tree() && p_camera->get_viewport() != nullptr) {
+			const Size2 size = p_camera->get_viewport()->get_visible_rect().size;
+			if (size.y > 0.0) {
+				aspect = size.x / size.y;
+			}
+		}
+		const double tan_half = Math::tan(Math::deg_to_rad((double)p_camera->get_fov()) * 0.5);
+		if (p_camera->get_keep_aspect_mode() == Camera3D::KEEP_WIDTH) {
+			half_width = tan_half * distance;
+			half_height = half_width / aspect;
+		} else {
+			half_height = tan_half * distance;
+			half_width = half_height * aspect;
+		}
+	}
+	// The kept split must cover its slice of the view whichever way the camera turns, plus the margin.
+	const double needed_radius = Math::sqrt(distance * distance + half_height * half_height + half_width * half_width);
+	const double margin = MAX(0.0, (double)p_light->get_param(Light3D::PARAM_SHADOW_FAR_CACHE_MARGIN)) * distance;
+	const double radius = (needed_radius + margin) * split_size / (split_size - 2.0);
+	return radius * 2.0 / split_size;
+}
+
+void GodotiteLOD::_update_far_shadow_proxy_if_needed() {
+	const bool wanted = far_shadow_proxy && !_instances.is_empty();
+	if (wanted ? _proxy_built_error != effective_far_shadow_proxy_error() : _proxy_built_error >= 0.0) {
+		_rebuild_far_shadow_proxy();
+	}
+}
+
+void GodotiteLOD::_free_far_shadow_proxy() {
+	RenderingServer *rs = RenderingServer::get_singleton();
+	if (rs) {
+		for (uint32_t i = 0; i < _proxy_instances.size(); i++) {
+			rs->free_rid(_proxy_instances[i]);
+		}
+	}
+	_proxy_instances.clear();
+	_proxy_clusters.clear();
+	_proxy_triangles = 0;
+	_proxy_built_error = -1.0;
+}
+
+// The proxy is the cut of a viewer for whom every cluster's error is its error in metres: a cluster
+// is in it when its own error is within the proxy error and its parent's is not. Errors grow
+// monotonically up the DAG, so that is a valid cut, and it depends on nothing that moves.
+void GodotiteLOD::_rebuild_far_shadow_proxy() {
+	_free_far_shadow_proxy();
 	RenderingServer *rs = RenderingServer::get_singleton();
 	if (!rs) {
 		return;
 	}
-	const int visible_count = (int)_visible.size();
-	for (int index = 0; index < visible_count; index++) {
-		if (index >= (int)_instances.size() || !_instances[index].is_valid()) {
-			continue;
-		}
-		RID instance = _instances[index];
+	Ref<World3D> world = is_inside_tree() ? get_world_3d() : Ref<World3D>();
+	const bool enabled = far_shadow_proxy && !_instances.is_empty() && world.is_valid() && dag.is_valid() && dag->has_consistent_arrays();
 
-		// An override wins over everything, which is what makes debug materials work unchanged.
-		rs->instance_geometry_set_material_override(instance, material.is_valid() ? material->get_rid() : RID());
-		if (material.is_valid()) {
-			continue;
-		}
-
-		// Otherwise bind the real material to each surface by its source material index. The DAG is
-		// the authority on surface count.
-		int surface_count = 0;
-		const int32_t *surface_materials = dag->surface_materials_ptr(index, surface_count);
-		for (int surface = 0; surface < surface_count; surface++) {
-			int source_index = surface_materials[surface];
-			Ref<Material> surface_material;
-			if (source_index >= 0 && source_index < materials.size()) {
-				surface_material = Ref<Material>(materials[source_index]);
-			}
-			rs->instance_set_surface_override_material(instance, surface, surface_material.is_valid() ? surface_material->get_rid() : RID());
+	// The camera's cut stays out of the kept split only while the proxy stands in for it there.
+	for (uint32_t i = 0; i < _instances.size(); i++) {
+		if (_instances[i].is_valid()) {
+			rs->instance_geometry_set_flag(_instances[i], RSE::INSTANCE_FLAG_SKIP_FAR_SHADOW_CACHE, enabled);
 		}
 	}
-	apply_cluster_colors();
+	if (!enabled) {
+		return;
+	}
+
+	const double proxy_error = effective_far_shadow_proxy_error();
+	const Transform3D xform = get_global_transform();
+	const float *errors = dag->errors.ptr();
+	const float *parent_errors = dag->parent_errors.ptr();
+	const int32_t *triangle_counts = dag->triangle_counts.ptr();
+	const int count = MIN(dag->cluster_count, (int)_instances.size());
+	for (int index = 0; index < count; index++) {
+		if (!(errors[index] <= proxy_error && parent_errors[index] > proxy_error)) {
+			continue;
+		}
+		if (!_instances[index].is_valid() || index >= (int)_meshes.size() || _meshes[index].is_null()) {
+			continue;
+		}
+		RID instance = rs->instance_create();
+		rs->instance_set_base(instance, _meshes[index]->get_rid());
+		rs->instance_geometry_set_cast_shadows_setting(instance, RSE::SHADOW_CASTING_SETTING_SHADOWS_ONLY);
+		rs->instance_geometry_set_flag(instance, RSE::INSTANCE_FLAG_FAR_SHADOW_CACHE_ONLY, true);
+		rs->instance_set_scenario(instance, world->get_scenario());
+		rs->instance_set_transform(instance, xform);
+		rs->instance_set_layer_mask(instance, layers);
+		rs->instance_set_visible(instance, _tree_visible);
+		_apply_instance_material(instance, index);
+		_proxy_instances.push_back(instance);
+		_proxy_clusters.push_back(index);
+		_proxy_triangles += index < dag->triangle_counts.size() ? triangle_counts[index] : 0;
+	}
+	_proxy_built_error = proxy_error;
 }
 
 // --- LOD selection ---

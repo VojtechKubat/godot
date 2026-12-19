@@ -48,6 +48,7 @@ func _ready() -> void:
 		"translation": _test_translation, "light": _test_light, "timer": _test_timer,
 		"request": _test_request, "integrity": _test_integrity, "mask": _test_mask,
 		"auto": _test_auto, "near_scale": _test_near_scale, "ortho": _test_ortho,
+		"flags": _test_flags,
 	}
 	if test == "bench":
 		await _bench()
@@ -145,6 +146,7 @@ func _reset() -> void:
 	sun.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_4_SPLITS
 	mover.visible = false
 	mover.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
+	_mover_flags(false, false)
 	_cfg({"mode": 0, "update_interval": 4.0, "min_update_interval": 0.0, "margin": 0.25,
 		"light_angle_threshold": 0.5, "caster_mask": 0xFFFFFFFF, "bias_scale": 1.0,
 		"update_slices": 1, "near_resolution_scale": 1.0})
@@ -631,3 +633,89 @@ func _bench() -> void:
 		cpu.sort()
 		print("FSC bench %-28s CPU %.3f ms (p99 %.3f, max %.3f) · GPU %.3f ms · stínových volání %.1f · obnov %d" % [c[0], sum / n, cpu[int(n * 0.99)], cpu[n - 1], gpu / n, shadow_draws / n, _count() - c0])
 	RenderingServer.directional_shadow_atlas_set_size(4096, true)
+
+
+func _mover_flags(far_only: bool, skip: bool) -> void:
+	if has_cache:
+		RenderingServer.instance_geometry_set_flag(mover.get_instance(), RenderingServer.INSTANCE_FLAG_FAR_SHADOW_CACHE_ONLY, far_only)
+		RenderingServer.instance_geometry_set_flag(mover.get_instance(), RenderingServer.INSTANCE_FLAG_SKIP_FAR_SHADOW_CACHE, skip)
+
+
+## Instance flags: INSTANCE_FLAG_SKIP_FAR_SHADOW_CACHE keeps an instance out of the kept cascade and
+## out of its invalidation, INSTANCE_FLAG_FAR_SHADOW_CACHE_ONLY puts it in the kept cascade only.
+func _test_flags() -> void:
+	mover.visible = true
+	# From above the mover's shadow on the ground lies entirely in the far cascade (as in _test_mask).
+	_cam_at(Vector3(0.0, 400.0, 0.0), -35.0, 0.0)
+	_cfg({"mode": 1, "update_interval": 1000.0})
+	mover.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	await _settle(6)
+	var no_caster := await _shot("flags_no_caster")
+
+	# SKIP: no shadow in the kept cascade.
+	mover.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
+	_mover_flags(false, true)
+	sun.call("request_far_cache_update")
+	await _settle(6)
+	var d := _diff(await _shot("flags_skip"), no_caster)
+	_check(d.same, "SKIP: no shadow in the kept cascade (%s)" % _dtext(d))
+
+	# SKIP in Auto mode: moving, hiding and showing the instance never updates the cache.
+	_cfg({"mode": 2})
+	await _settle(6)
+	var c0 := _count()
+	mover.position.x += 50.0
+	await _settle(5)
+	mover.visible = false
+	await _settle(5)
+	mover.visible = true
+	await _settle(5)
+	mover.position.x -= 50.0
+	await _settle(5)
+	_check(_count() == c0, "SKIP, Auto: changes do not update the cache (%d)" % (_count() - c0))
+	# Turning the flag off brings the instance into the kept cascade: one update.
+	_mover_flags(false, false)
+	await _settle(5)
+	_check(_count() == c0 + 1, "SKIP off, Auto: the caster entered the cache, one update (%d)" % (_count() - c0))
+
+	# FAR_SHADOW_CACHE_ONLY with SHADOWS_ONLY draws nothing itself, so the reference is the hidden mover.
+	_cfg({"mode": 1})
+	mover.visible = false
+	sun.call("request_far_cache_update")
+	await _settle(6)
+	var hidden := await _shot("flags_hidden")
+	mover.visible = true
+	mover.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_SHADOWS_ONLY
+	_mover_flags(true, false)
+	sun.call("request_far_cache_update")
+	await _settle(6)
+	d = _diff(await _shot("flags_far_only"), hidden)
+	_check(not d.same and d.px > 200, "FAR_ONLY: shadow in the kept cascade (%s)" % _dtext(d))
+
+	# ... and none while no cascade is kept.
+	_cfg({"mode": 0})
+	mover.visible = false
+	await _settle(6)
+	var hidden_disabled := await _shot("flags_hidden_disabled")
+	mover.visible = true
+	await _settle(6)
+	d = _diff(await _shot("flags_far_only_disabled"), hidden_disabled)
+	_check(d.same, "FAR_ONLY, cache disabled: no shadow (%s)" % _dtext(d))
+
+	# ... and none in the near cascades: close to the camera the shadow falls within them.
+	_cfg({"mode": 1})
+	_cam_at(Vector3(0.0, 50.0, -480.0), -12.0, 0.0)
+	mover.visible = false
+	sun.call("request_far_cache_update")
+	await _settle(6)
+	var near_hidden := await _shot("flags_near_hidden")
+	mover.visible = true
+	_mover_flags(false, false)
+	await _settle(6)
+	d = _diff(await _shot("flags_near_shadows_only"), near_hidden)
+	_check(not d.same and d.px > 200, "near: a shadows-only caster casts into the near cascades (%s)" % _dtext(d))
+	_mover_flags(true, false)
+	sun.call("request_far_cache_update")
+	await _settle(6)
+	d = _diff(await _shot("flags_near_far_only"), near_hidden)
+	_check(d.same, "near: FAR_ONLY casts nothing into the near cascades (%s)" % _dtext(d))

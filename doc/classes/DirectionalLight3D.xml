@@ -107,7 +107,7 @@
 			The most distant shadow split is kept in the far shadow cache. It is updated by time, camera movement, light rotation and [method request_far_cache_update].
 		</constant>
 		<constant name="FAR_CACHE_AUTO" value="2" enum="FarCacheMode">
-			Like [constant FAR_CACHE_MANUAL], and the far shadow cache is also updated when a shadow caster on a layer of [member directional_shadow_far_cache_caster_mask] appears, moves, changes or disappears inside the kept area.
+			Like [constant FAR_CACHE_MANUAL], and the far shadow cache is also updated when a shadow caster on a layer of [member directional_shadow_far_cache_caster_mask] appears, moves, changes or disappears inside the kept area. Casters with [constant RenderingServer.INSTANCE_FLAG_SKIP_FAR_SHADOW_CACHE] are not in the kept split and never update it.
 		</constant>
 	</constants>
 </class>

@@ -1237,6 +1237,15 @@
 		<member name="filesystem/import/fbx2gltf/enabled.web" type="bool" setter="" getter="" default="false">
 			Override for [member filesystem/import/fbx2gltf/enabled] on the Web where FBX2glTF can't easily be accessed from Godot.
 		</member>
+		<member name="godotite/build/dag_folder" type="String" setter="" getter="" default="&quot;res://godotite_generated/&quot;">
+			The folder [GodotiteBuilder] saves new DAG files to when its [member GodotiteBuilder.dag_path] is empty.
+		</member>
+		<member name="godotite/lod/error_threshold" type="float" setter="" getter="" default="2.0">
+			The largest error, in pixels on screen, a cluster drawn by a [GodotiteLOD] may show, for every node whose [member GodotiteLOD.error_threshold] is 0. Lower draws more detail: 1 is close to full detail, 5 a performance setting. Can be changed at runtime with [method GodotiteLOD.set_global_error_threshold].
+		</member>
+		<member name="godotite/lod/far_shadow_proxy_error" type="float" setter="" getter="" default="1.0">
+			The largest error, in metres, of the clusters a [GodotiteLOD] casts into the split a [DirectionalLight3D] keeps in its far shadow cache, for every node whose [member GodotiteLOD.far_shadow_proxy_error] is 0. About one texel of that split is right, which depends on the shadow distance and the atlas size; [method GodotiteLOD.estimate_far_cache_texel_size] computes it and [method GodotiteLOD.set_global_far_shadow_proxy_error] applies it at runtime.
+		</member>
 		<member name="gui/common/auto_focus_strategy" type="int" setter="" getter="" default="0">
 			Determines what strategy to use when inferring the top/left/right/bottom [Control] to focus if no neighbor is defined.
 			- [b]Legacy[/b] is the old focus strategy up until Godot 4.8. It shouldn't be used for new projects, as the new default (Balloon) yields more intuitive results.

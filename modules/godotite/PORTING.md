@@ -24,6 +24,7 @@ Everything in the addon is ported except the demo scene. Verified against the or
 - `GodotiteLOD.ColorMode` / `DebugView` values are prefixed (`COLOR_MODE_ERROR`, `DEBUG_VIEW_CUT` …); debug materials come from `GodotiteLOD.create_cluster_debug_material()` / `create_graybox_checker_material()`.
 - `GodotiteLOD.is_tool_running()` is new (lets scripts wait for Validate / Measure).
 - Building needs no .NET.
+- `GodotiteLOD.far_shadow_proxy` is new (on by default): a fixed cut, about one shadow texel in error, casts into the split a `DirectionalLight3D` keeps in its far shadow cache, and the camera's cut is kept out of it (`RenderingServer.INSTANCE_FLAG_FAR_SHADOW_CACHE_ONLY` / `INSTANCE_FLAG_SKIP_FAR_SHADOW_CACHE`). Otherwise every change of the cut would redraw the kept split in `FAR_CACHE_AUTO` mode. `GodotiteLOD.estimate_far_cache_texel_size()` gives the error to use.
 
 ## Sources (read-only)
 

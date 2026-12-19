@@ -18,6 +18,7 @@
 #include "scene/resources/material.h"
 
 class Camera3D;
+class DirectionalLight3D;
 class GodotiteMeasure;
 class GodotiteValidate;
 
@@ -33,6 +34,8 @@ public:
 	// The project setting holding the error threshold every node without its own uses.
 	static const char *const ERROR_THRESHOLD_SETTING;
 	static constexpr double DEFAULT_ERROR_THRESHOLD = 2.0;
+	static const char *const FAR_SHADOW_PROXY_ERROR_SETTING;
+	static constexpr double DEFAULT_FAR_SHADOW_PROXY_ERROR = 1.0;
 	// Clamp on the distance used to project error, so a cluster containing the view point does not
 	// divide by zero and select as if infinitely detailed.
 	static constexpr double MIN_PROJECTION_DISTANCE = 0.01;
@@ -73,6 +76,8 @@ private:
 
 	// Set by set_global_error_threshold(), replacing the project setting for this run; NaN when unset.
 	static double _global_error_threshold;
+	// Set by set_global_far_shadow_proxy_error(); NaN when unset.
+	static double _global_far_shadow_proxy_error;
 
 	// --- Exported properties ---
 	Ref<GodotiteDAG> dag;
@@ -92,6 +97,8 @@ private:
 	DebugView debug_view = DEBUG_VIEW_CUT;
 	int debug_level = 0;
 	Vector3 debug_view_point;
+	bool far_shadow_proxy = true;
+	double far_shadow_proxy_error = 0.0;
 
 	// --- Rendering state ---
 	// One server instance per cluster (invalid RID where a cluster has no mesh). The mesh references
@@ -99,6 +106,16 @@ private:
 	LocalVector<RID> _instances;
 	LocalVector<Ref<Mesh>> _meshes;
 	bool _tree_visible = true;
+
+	// Far shadow proxy: a second, camera-independent set of server instances that casts shadows
+	// only into the split a DirectionalLight3D keeps in its far shadow cache. It shows the static
+	// cut of every cluster whose error is at most `effective_far_shadow_proxy_error()` metres, while
+	// the camera's cut is left out of that split. The kept split then neither goes stale when the
+	// camera's cut changes nor renders detail finer than its texels.
+	LocalVector<RID> _proxy_instances;
+	LocalVector<int32_t> _proxy_clusters;
+	double _proxy_built_error = -1.0; // Negative while no proxy is built.
+	int64_t _proxy_triangles = 0;
 
 	// Which clusters are currently drawn. THE source of truth for is_drawn().
 	LocalVector<uint8_t> _visible;
@@ -173,6 +190,10 @@ private:
 	void _adopt_rendering_server();
 	void _free_instances();
 	void _apply_layers();
+	void _apply_instance_material(RID p_instance, int p_index);
+	void _rebuild_far_shadow_proxy();
+	void _free_far_shadow_proxy();
+	void _update_far_shadow_proxy_if_needed();
 	void _set_cluster_visible(int p_index, bool p_value);
 	void _hide_all();
 	void _set_all_visible(bool p_value);
@@ -208,6 +229,9 @@ public:
 
 	static double get_global_error_threshold();
 	static void set_global_error_threshold(double p_value);
+	static double get_global_far_shadow_proxy_error();
+	static void set_global_far_shadow_proxy_error(double p_value);
+	static double estimate_far_cache_texel_size(DirectionalLight3D *p_light, Camera3D *p_camera, int p_atlas_size = 0);
 	static String resolve_dag_reference(const String &p_file, const String &p_fallback_path);
 
 	// Debug materials, built in code since a module has no res:// files: the cluster colour shader
@@ -234,6 +258,13 @@ public:
 	void set_editor_preview(bool p_value) { editor_preview = p_value; }
 	bool is_editor_preview() const { return editor_preview; }
 	void set_layers(uint32_t p_layers);
+	void set_far_shadow_proxy(bool p_value);
+	bool is_far_shadow_proxy() const { return far_shadow_proxy; }
+	void set_far_shadow_proxy_error(double p_value);
+	double get_far_shadow_proxy_error() const { return far_shadow_proxy_error; }
+	double effective_far_shadow_proxy_error() const;
+	int get_far_shadow_proxy_clusters() const { return (int)_proxy_clusters.size(); }
+	int64_t get_far_shadow_proxy_triangles() const { return _proxy_triangles; }
 	uint32_t get_layers() const { return layers; }
 	void set_materials(const TypedArray<Material> &p_materials);
 	TypedArray<Material> get_materials() const { return materials; }

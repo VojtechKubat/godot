@@ -283,6 +283,8 @@ public:
 			FLAG_VISIBILITY_DEPENDENCY_FADE_CHILDREN = (1 << 22),
 			FLAG_GEOM_PROJECTOR_SOFTSHADOW_DIRTY = (1 << 23),
 			FLAG_IGNORE_ALL_CULLING = (1 << 24),
+			FLAG_FAR_SHADOW_CACHE_ONLY = (1 << 25), // Casts only into kept far shadow cache cascades.
+			FLAG_SKIP_FAR_SHADOW_CACHE = (1 << 26), // Never casts into kept far shadow cache cascades.
 		};
 
 		uint32_t flags = 0;
@@ -423,6 +425,10 @@ public:
 
 		bool ignore_occlusion_culling;
 		bool ignore_all_culling;
+
+		// Far shadow cache of directional lights (see `RSE::INSTANCE_FLAG_FAR_SHADOW_CACHE_ONLY`).
+		bool far_shadow_cache_only;
+		bool skip_far_shadow_cache;
 
 		Vector<RID> materials;
 
@@ -584,6 +590,8 @@ public:
 			lod_bias = 1.0;
 			ignore_occlusion_culling = false;
 			ignore_all_culling = false;
+			far_shadow_cache_only = false;
+			skip_far_shadow_cache = false;
 
 			scenario = nullptr;
 
